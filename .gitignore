@@ -32,3 +32,27 @@ __pycache__/
 *.sym
 *.asm
 *.d
+# Vivado / xsim
+.Xil/
+xsim.dir/
+*.jou
+*.log
+*.pb
+*.wdb
+*.str
+webtalk*
+hs_err_pid*.log
+.ramAssert.log
+
+# Verilator / simulation outputs
+obj_dir/
+*.vcd
+*.fst
+vga_signals.txt
+
+# RISC-V / software build intermediates
+*.o
+*.d
+*.elf
+*.asm
+*.sym
