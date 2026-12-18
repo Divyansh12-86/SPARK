@@ -64,31 +64,36 @@ module vga_ctrl #(
     // ------------------------------------------------------------------------
     // Dual-Ported Video RAM (VRAM)
     // ------------------------------------------------------------------------
-    // Stores 12-bit color per pixel (RGB 4:4:4)
-    logic [11:0] vram [0:FB_SIZE-1];
+    // Stores 12-bit color per pixel (RGB 4:4:4) in native 12-bit Block RAM
+    (* ram_style = "block" *) logic [11:0] vram [0:FB_SIZE-1];
+    logic [11:0] bus_vram_rdata;
+    logic        bus_rdata_valid;
 
     // Bus Port B (32-bit word/pixel write and read)
-    wire [31:0] bus_pixel_idx = {15'b0, bus_addr[18:2]}; // 32-bit index
+    wire [16:0] bus_pixel_idx = bus_addr[18:2]; // 32-bit word index
 
     always_ff @(posedge clk) begin
         if (bus_cs && bus_we) begin
-            if (bus_pixel_idx < 32'(FB_SIZE)) begin
-                vram[bus_pixel_idx[16:0]] <= bus_wdata[11:0];
+            if ({15'b0, bus_pixel_idx} < 32'(FB_SIZE)) begin
+                vram[bus_pixel_idx] <= bus_wdata[11:0];
             end
+        end
+        if (bus_cs && bus_re) begin
+            bus_vram_rdata <= vram[bus_pixel_idx];
         end
     end
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            bus_rdata <= 32'b0;
+            bus_rdata_valid <= 1'b0;
         end else if (bus_cs && bus_re) begin
-            if (bus_pixel_idx < 32'(FB_SIZE)) begin
-                bus_rdata <= {20'b0, vram[bus_pixel_idx[16:0]]};
-            end else begin
-                bus_rdata <= 32'b0;
-            end
+            bus_rdata_valid <= ({15'b0, bus_pixel_idx} < 32'(FB_SIZE));
+        end else begin
+            bus_rdata_valid <= 1'b0;
         end
     end
+
+    assign bus_rdata = bus_rdata_valid ? {20'b0, bus_vram_rdata} : 32'b0;
 
     // ------------------------------------------------------------------------
     // VGA Raster Timing Generator (pixel_clk domain)

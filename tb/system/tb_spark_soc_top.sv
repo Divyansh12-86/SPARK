@@ -154,6 +154,7 @@ module tb_spark_soc_top;
             $display(">>> ALL PHASE 8 UNIFIED SOC TESTS PASSED SUCCESSFULLY! <<<\n");
         end
 
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

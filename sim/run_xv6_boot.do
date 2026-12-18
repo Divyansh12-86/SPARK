@@ -17,6 +17,10 @@ vlog -work work -sv +incdir+../rtl/pkg ../rtl/pkg/riscv_pkg.sv \
     ../rtl/core/hazard_unit.sv \
     ../rtl/core/csr_file.sv \
     ../rtl/core/trap_ctrl.sv \
+    ../rtl/core/tlb.sv \
+    ../rtl/core/mmu_sv32.sv \
+    ../rtl/core/icache.sv \
+    ../rtl/core/dcache.sv \
     ../rtl/core/cpu_pipe.sv \
     ../rtl/core/custom_decoder.sv \
     ../rtl/periph/uart.sv \

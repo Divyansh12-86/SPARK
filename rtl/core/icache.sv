@@ -2,14 +2,8 @@
 // File:        icache.sv
 // Project:     SPARK — SystemVerilog Processor Architecture for RISC-V Kernel-boot
 // Description: L1 Instruction Cache (2-Way Set-Associative, 4 KB, 32-Byte Lines).
-//
-//              Geometry:
-//                - Capacity:  4 KB
-//                - Line Size: 32 Bytes (8 Words)
-//                - Ways:      2
-//                - Sets:      64 Sets (Index: addr[10:5])
-//                - Tag:       21 bits (addr[31:11])
-//                - Offset:    5 bits  (addr[4:0], word = addr[4:2])
+//              Refactored with 1D LUTRAM arrays (no async reset on data/tag)
+//              for fast Vivado synthesis and zero FF explosion.
 // ============================================================================
 
 module icache (
@@ -32,24 +26,23 @@ module icache (
     input  logic        mem_valid
 );
 
-    localparam int NUM_SETS  = 64;
-    localparam int LINE_SIZE = 32;
+    localparam int NUM_SETS = 64;
 
     wire [5:0]  set_idx     = addr[10:5];
     wire [20:0] tag         = addr[31:11];
     wire [2:0]  word_offset = addr[4:2];
+    wire [8:0]  word_addr   = {set_idx, word_offset};
 
-    // Cache Tag & Valid Arrays (2 Ways)
-    logic        way0_valid [0:NUM_SETS-1];
-    logic [20:0] way0_tag   [0:NUM_SETS-1];
-    logic [31:0] way0_data  [0:NUM_SETS-1][0:7];
+    // Valid & LRU bit vectors (small control FFs)
+    logic [NUM_SETS-1:0] way0_valid;
+    logic [NUM_SETS-1:0] way1_valid;
+    logic [NUM_SETS-1:0] lru;
 
-    logic        way1_valid [0:NUM_SETS-1];
-    logic [20:0] way1_tag   [0:NUM_SETS-1];
-    logic [31:0] way1_data  [0:NUM_SETS-1][0:7];
-
-    // LRU state per set (0 = replace Way 0, 1 = replace Way 1)
-    logic lru [0:NUM_SETS-1];
+    // 1D Tag & Data Arrays (Distributed RAM / LUTRAM - no async reset)
+    (* ram_style = "distributed" *) logic [20:0] way0_tag  [0:NUM_SETS-1];
+    (* ram_style = "distributed" *) logic [20:0] way1_tag  [0:NUM_SETS-1];
+    (* ram_style = "distributed" *) logic [31:0] way0_data [0:NUM_SETS*8-1];
+    (* ram_style = "distributed" *) logic [31:0] way1_data [0:NUM_SETS*8-1];
 
     // Hit Logic
     wire way0_hit = way0_valid[set_idx] && (way0_tag[set_idx] == tag);
@@ -58,16 +51,16 @@ module icache (
 
     // Word Output Multiplexer
     always_comb begin
-        if (way0_hit)      rdata = way0_data[set_idx][word_offset];
-        else if (way1_hit) rdata = way1_data[set_idx][word_offset];
+        if (way0_hit)      rdata = way0_data[word_addr];
+        else if (way1_hit) rdata = way1_data[word_addr];
         else               rdata = 32'b0;
     end
 
     // Refill FSM
     typedef enum logic [1:0] {
-        IDLE        = 2'b00,
-        REFILL_BURST= 2'b01,
-        FINISH      = 2'b10
+        IDLE         = 2'b00,
+        REFILL_BURST = 2'b01,
+        FINISH       = 2'b10
     } state_t;
 
     state_t state;
@@ -83,47 +76,35 @@ module icache (
             mem_addr        <= 32'b0;
             refill_word_cnt <= 3'b0;
             victim_way      <= 1'b0;
-
-            for (int i = 0; i < NUM_SETS; i++) begin
-                way0_valid[i] <= 1'b0;
-                way1_valid[i] <= 1'b0;
-                way0_tag[i]   <= 21'b0;
-                way1_tag[i]   <= 21'b0;
-                lru[i]        <= 1'b0;
-                for (int w = 0; w < 8; w++) begin
-                    way0_data[i][w] <= 32'b0;
-                    way1_data[i][w] <= 32'b0;
-                end
-            end
+            way0_valid      <= '0;
+            way1_valid      <= '0;
+            lru             <= '0;
         end else begin
             case (state)
                 IDLE: begin
                     mem_req <= 1'b0;
                     if (req_valid && !hit) begin
-                        // Cache Miss -> Start Refill of line {addr[31:5], 5'b0}
                         victim_way      <= lru[set_idx];
                         mem_req         <= 1'b1;
                         mem_addr        <= {addr[31:5], 5'b0};
                         refill_word_cnt <= 3'b0;
                         state           <= REFILL_BURST;
                     end else if (hit) begin
-                        // Update LRU on hit
-                        if (way0_hit) lru[set_idx] <= 1'b1; // Way 1 is next victim
-                        else          lru[set_idx] <= 1'b0; // Way 0 is next victim
+                        if (way0_hit) lru[set_idx] <= 1'b1;
+                        else          lru[set_idx] <= 1'b0;
                     end
                 end
 
                 REFILL_BURST: begin
                     if (mem_valid) begin
                         if (victim_way == 1'b0) begin
-                            way0_data[set_idx][refill_word_cnt] <= mem_rdata;
+                            way0_data[{set_idx, refill_word_cnt}] <= mem_rdata;
                         end else begin
-                            way1_data[set_idx][refill_word_cnt] <= mem_rdata;
+                            way1_data[{set_idx, refill_word_cnt}] <= mem_rdata;
                         end
 
                         if (refill_word_cnt == 3'd7) begin
                             mem_req <= 1'b0;
-                            // Set Valid and Tag upon full line refill
                             if (victim_way == 1'b0) begin
                                 way0_valid[set_idx] <= 1'b1;
                                 way0_tag[set_idx]   <= tag;

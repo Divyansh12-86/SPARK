@@ -25,8 +25,11 @@ module data_mem #(
 
     localparam int ADDR_BITS = $clog2(DEPTH);
 
-    // 4 byte lanes per word for precise byte-level writing
-    logic [7:0] mem [0:DEPTH-1][0:3];
+    // 4 independent 1D byte-lane LUTRAMs for precise byte-level writing & combinational read
+    (* ram_style = "distributed" *) logic [7:0] mem_b0 [0:DEPTH-1];
+    (* ram_style = "distributed" *) logic [7:0] mem_b1 [0:DEPTH-1];
+    (* ram_style = "distributed" *) logic [7:0] mem_b2 [0:DEPTH-1];
+    (* ram_style = "distributed" *) logic [7:0] mem_b3 [0:DEPTH-1];
 
     wire [ADDR_BITS-1:0] word_addr   = addr[ADDR_BITS+1:2];
     wire [1:0]           byte_offset = addr[1:0];
@@ -39,17 +42,27 @@ module data_mem #(
         if (mem_write) begin
             case (funct3)
                 3'b000: begin // SB - Store Byte
-                    mem[word_addr][byte_offset] <= write_data[7:0];
+                    case (byte_offset)
+                        2'b00: mem_b0[word_addr] <= write_data[7:0];
+                        2'b01: mem_b1[word_addr] <= write_data[7:0];
+                        2'b10: mem_b2[word_addr] <= write_data[7:0];
+                        2'b11: mem_b3[word_addr] <= write_data[7:0];
+                    endcase
                 end
                 3'b001: begin // SH - Store Halfword (16 bits)
-                    mem[word_addr][{half_offset, 1'b0}] <= write_data[7:0];
-                    mem[word_addr][{half_offset, 1'b1}] <= write_data[15:8];
+                    if (!half_offset) begin
+                        mem_b0[word_addr] <= write_data[7:0];
+                        mem_b1[word_addr] <= write_data[15:8];
+                    end else begin
+                        mem_b2[word_addr] <= write_data[7:0];
+                        mem_b3[word_addr] <= write_data[15:8];
+                    end
                 end
                 3'b010: begin // SW - Store Word (32 bits)
-                    mem[word_addr][0] <= write_data[7:0];
-                    mem[word_addr][1] <= write_data[15:8];
-                    mem[word_addr][2] <= write_data[23:16];
-                    mem[word_addr][3] <= write_data[31:24];
+                    mem_b0[word_addr] <= write_data[7:0];
+                    mem_b1[word_addr] <= write_data[15:8];
+                    mem_b2[word_addr] <= write_data[23:16];
+                    mem_b3[word_addr] <= write_data[31:24];
                 end
                 default: ;
             endcase
@@ -59,15 +72,25 @@ module data_mem #(
     // ------------------------------------------------------------------------
     // Combinational Reads (LB, LH, LW, LBU, LHU)
     // ------------------------------------------------------------------------
+    logic [7:0]  b0_r, b1_r, b2_r, b3_r;
     logic [7:0]  read_byte;
     logic [15:0] read_half;
     logic [31:0] read_word;
 
     always_comb begin
-        read_byte = mem[word_addr][byte_offset];
-        read_half = half_offset ? {mem[word_addr][3], mem[word_addr][2]}
-                                : {mem[word_addr][1], mem[word_addr][0]};
-        read_word = {mem[word_addr][3], mem[word_addr][2], mem[word_addr][1], mem[word_addr][0]};
+        b0_r = mem_b0[word_addr];
+        b1_r = mem_b1[word_addr];
+        b2_r = mem_b2[word_addr];
+        b3_r = mem_b3[word_addr];
+
+        case (byte_offset)
+            2'b00: read_byte = b0_r;
+            2'b01: read_byte = b1_r;
+            2'b10: read_byte = b2_r;
+            2'b11: read_byte = b3_r;
+        endcase
+        read_half = half_offset ? {b3_r, b2_r} : {b1_r, b0_r};
+        read_word = {b3_r, b2_r, b1_r, b0_r};
 
         if (mem_read) begin
             case (funct3)

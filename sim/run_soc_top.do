@@ -27,6 +27,8 @@ vlog -sv -sv17compat -timescale 1ns/1ps -suppress 2902 \
     ../rtl/core/mem_wb_reg.sv \
     ../rtl/core/forwarding_unit.sv \
     ../rtl/core/hazard_unit.sv \
+    ../rtl/core/csr_file.sv \
+    ../rtl/core/trap_ctrl.sv \
     ../rtl/core/cpu_pipe.sv \
     ../rtl/periph/uart.sv \
     ../rtl/periph/clint.sv \

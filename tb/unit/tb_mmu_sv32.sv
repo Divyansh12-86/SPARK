@@ -164,6 +164,7 @@ module tb_mmu_sv32;
         if (fail_count == 0) $display("  STATUS:  ALL TESTS PASSED");
         else $display("  STATUS:  %0d TEST(S) FAILED", fail_count);
         $display("==========================================================");
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

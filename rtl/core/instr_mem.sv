@@ -11,7 +11,7 @@
 
 module instr_mem #(
     parameter int          DEPTH     = 1024,  // Number of 32-bit words (4 KB)
-    parameter string       INIT_FILE = ""     // Optional hex file path for $readmemh
+    parameter        INIT_FILE = ""     // Optional hex file path for $readmemh
 ) (
     /* verilator lint_off UNUSEDSIGNAL */
     input  logic [31:0] addr,                 // Byte address from PC

@@ -23,7 +23,7 @@ module cpu_pipe
 #(
     parameter logic [31:0] RESET_ADDR = 32'h0000_0000,
     parameter int          MEM_DEPTH  = 1024,
-    parameter string       INIT_FILE  = ""
+    parameter              INIT_FILE  = ""
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -39,6 +39,16 @@ module cpu_pipe
     // External Memory & Instruction Fetch Interface
     input  logic [31:0] ext_mem_rdata,
     input  logic [31:0] ext_instr_rdata,
+
+    // External Stall, Trap & PIM Writeback Interface (Stage A)
+    input  logic        ext_stall,
+    input  logic        ext_illegal_instr,
+    input  logic        ext_page_fault,
+    input  logic [30:0] ext_page_fault_cause,
+    input  logic [31:0] ext_page_fault_pc,
+    input  logic [31:0] ext_page_fault_val,
+    input  logic        ext_pim_wb_en,
+    input  logic [31:0] ext_pim_wb_data,
 
     // Debug / Observation Ports
     output logic [31:0] dbg_pc,
@@ -165,6 +175,7 @@ module cpu_pipe
     logic [31:0] write_data_mem;
     logic [4:0]  rd_addr_mem;
     logic [2:0]  funct3_mem;
+    logic [31:0] pc_mem;
     logic [31:0] pc_plus4_mem;
     logic [31:0] mem_read_data_mem;
 
@@ -203,7 +214,7 @@ module cpu_pipe
     ) u_pc_reg (
         .clk     (clk),
         .rst_n   (rst_n),
-        .en      (!stall_pc), // Freeze PC during load-use hazard
+        .en      (!stall_pc && !ext_stall), // Freeze PC during hazards or external stalls
         .pc_next (pc_next),
         .pc      (pc_if)
     );
@@ -224,8 +235,8 @@ module cpu_pipe
     if_id_reg u_if_id_reg (
         .clk      (clk),
         .rst_n    (rst_n),
-        .stall    (stall_if_id),
-        .flush    (flush_if_id),
+        .stall    (stall_if_id || ext_stall),
+        .flush    (flush_if_id && !ext_stall),
         .pc_if    (pc_if),
         .instr_if (instr_if),
         .pc_id    (pc_id),
@@ -255,7 +266,7 @@ module cpu_pipe
         .rs1_data (rf_rs1_data),
         .rs2_addr (rs2_id),
         .rs2_data (rf_rs2_data),
-        .wr_en    (reg_write_wb),
+        .wr_en    (reg_write_wb && !ext_stall),
         .rd_addr  (rd_addr_wb),
         .rd_data  (wb_data)
     );
@@ -289,6 +300,7 @@ module cpu_pipe
     id_ex_reg u_id_ex_reg (
         .clk            (clk),
         .rst_n          (rst_n),
+        .stall          (ext_stall),
         .flush          (flush_id_ex),
 
         .reg_write_id   (reg_write_id),
@@ -409,7 +421,11 @@ module cpu_pipe
         .instr             (instr_ex),
         .current_pc        (pc_ex),
         .priv_mode         (priv_mode_internal),
-        .illegal_instr     (1'b0),
+        .illegal_instr     (ext_illegal_instr),
+        .page_fault        (ext_page_fault),
+        .page_fault_cause  (ext_page_fault_cause),
+        .page_fault_pc     (ext_page_fault_pc),
+        .page_fault_val    (ext_page_fault_val),
         .irq_pending       (irq_pending),
         .timer_irq         (timer_irq),
         .external_irq      (external_irq),
@@ -429,7 +445,7 @@ module cpu_pipe
     );
 
     wire is_csr_ex = (opcode_ex == OP_SYSTEM) && (funct3_ex != CSR_OP_NONE);
-    wire csr_we_ex = is_csr_ex && !flush_id_ex &&
+    wire csr_we_ex = is_csr_ex && !flush_id_ex && !ext_stall &&
                      ((funct3_ex == CSR_OP_RW) || (funct3_ex == CSR_OP_RWI) || (rs1_addr_ex != 5'b0));
     wire [31:0] csr_wdata_ex = funct3_ex[2] ? {27'b0, rs1_addr_ex} : fwd_rs1_data;
 
@@ -441,13 +457,13 @@ module cpu_pipe
         .csr_we            (csr_we_ex),
         .csr_wdata         (csr_wdata_ex),
         .csr_rdata         (csr_rdata),
-        .trap_enter        (trap_enter),
+        .trap_enter        (trap_enter && !ext_stall),
         .trap_is_interrupt (trap_is_interrupt),
         .trap_cause        (trap_cause),
         .trap_pc           (trap_pc),
         .trap_val          (trap_val),
-        .trap_return_m     (trap_return_m),
-        .trap_return_s     (trap_return_s),
+        .trap_return_m     (trap_return_m && !ext_stall),
+        .trap_return_s     (trap_return_s && !ext_stall),
         .timer_irq         (timer_irq),
         .external_irq      (external_irq),
         .irq_pending       (irq_pending),
@@ -459,19 +475,23 @@ module cpu_pipe
         .satp_out          (satp_internal)
     );
 
-    wire [31:0] ex_result_data = (wb_src_ex == WB_SRC_CSR) ? csr_rdata : alu_result_ex;
+    wire [31:0] ex_result_data = ext_pim_wb_en ? ext_pim_wb_data :
+                                 ((wb_src_ex == WB_SRC_CSR) ? csr_rdata : alu_result_ex);
 
     ex_mem_reg u_ex_mem_reg (
         .clk            (clk),
         .rst_n          (rst_n),
-        .reg_write_ex   (reg_write_ex),
-        .mem_write_ex   (mem_write_ex),
-        .mem_read_ex    (mem_read_ex),
+        .stall          (ext_stall),
+        .flush          (1'b0),
+        .reg_write_ex   (reg_write_ex || ext_pim_wb_en),
+        .mem_write_ex   (mem_write_ex && !ext_illegal_instr),
+        .mem_read_ex    (mem_read_ex && !ext_illegal_instr),
         .wb_src_ex      (wb_src_ex),
         .alu_result_ex  (ex_result_data),
         .write_data_ex  (fwd_rs2_data),
         .rd_addr_ex     (rd_addr_ex),
         .funct3_ex      (funct3_ex),
+        .pc_ex          (pc_ex),
         .pc_plus4_ex    (pc_plus4_ex),
 
         .reg_write_mem  (reg_write_mem),
@@ -482,6 +502,7 @@ module cpu_pipe
         .write_data_mem (write_data_mem),
         .rd_addr_mem    (rd_addr_mem),
         .funct3_mem     (funct3_mem),
+        .pc_mem         (pc_mem),
         .pc_plus4_mem   (pc_plus4_mem)
     );
 
@@ -500,14 +521,16 @@ module cpu_pipe
         .read_data  (mem_read_data_mem)
     );
 
-    // Mux between internal data memory (0x0000_0000) and external bus peripherals/RAM
-    wire is_ext_mem = (alu_result_mem[31:28] != 4'h0);
+    // Mux between internal data memory (0x0000_0000 in bare/M-mode) and external MMU/Cache/Bus
+    wire sv32_active = satp_internal[31] && (priv_mode_internal != PRIV_M);
+    wire is_ext_mem  = (alu_result_mem[31:28] != 4'h0) || sv32_active;
     wire [31:0] effective_mem_rdata = is_ext_mem ? ext_mem_rdata : mem_read_data_mem;
 
     mem_wb_reg u_mem_wb_reg (
         .clk              (clk),
         .rst_n            (rst_n),
-        .reg_write_mem    (reg_write_mem),
+        .stall            (ext_stall),
+        .reg_write_mem    (reg_write_mem && !ext_page_fault),
         .wb_src_mem       (wb_src_mem),
         .alu_result_mem   (alu_result_mem),
         .mem_read_data_mem(effective_mem_rdata),

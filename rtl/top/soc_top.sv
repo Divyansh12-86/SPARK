@@ -16,7 +16,7 @@
 module soc_top #(
     parameter logic [31:0] RESET_ADDR = 32'h0000_0000,
     parameter int          MEM_DEPTH  = 1024,
-    parameter string       INIT_FILE  = ""
+    parameter              INIT_FILE  = ""
 ) (
     input  logic clk,
     input  logic rst_n,
@@ -80,7 +80,21 @@ module soc_top #(
     ) u_cpu (
         .clk           (clk),
         .rst_n         (rst_n),
-        .dbg_pc        (dbg_pc),
+        .timer_irq            (1'b0),
+        .external_irq         (external_irq),
+        .priv_mode_out        (),
+        .satp_out             (),
+        .ext_mem_rdata        (cpu_mem_rdata),
+        .ext_instr_rdata      (32'b0),
+        .ext_stall            (1'b0),
+        .ext_illegal_instr    (1'b0),
+        .ext_page_fault       (1'b0),
+        .ext_page_fault_cause (31'b0),
+        .ext_page_fault_pc    (32'b0),
+        .ext_page_fault_val   (32'b0),
+        .ext_pim_wb_en        (1'b0),
+        .ext_pim_wb_data      (32'b0),
+        .dbg_pc               (dbg_pc),
         .dbg_instr     (dbg_instr),
         .dbg_alu_result(dbg_alu_result),
         .dbg_wb_data   (dbg_wb_data),

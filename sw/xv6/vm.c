@@ -101,14 +101,17 @@ pagetable_t kvmmake(void) {
     // Identity map CLINT (0x2000_0000)
     kvmmap(kpgtbl, CLINT, CLINT, 0x10000, PTE_R | PTE_W);
 
+    // Identity map PIM Subsystem (0x3000_0000)
+    kvmmap(kpgtbl, PIM_BASE, PIM_BASE, 0x10000, PTE_R | PTE_W);
+
     // Identity map RAMDisk Block Device (0x4000_0000)
     kvmmap(kpgtbl, RAMDISK_BASE, RAMDISK_BASE, 256*1024, PTE_R | PTE_W);
 
     // Identity map PLIC (0xC000_0000)
     kvmmap(kpgtbl, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
 
-    // Identity map VGA Framebuffer (0xF000_0000)
-    kvmmap(kpgtbl, VGA_BASE, VGA_BASE, 0x20000, PTE_R | PTE_W);
+    // Identity map VGA Framebuffer (0xF000_0000, 320*240*4 = 307,200B < 0x50000)
+    kvmmap(kpgtbl, VGA_BASE, VGA_BASE, 0x50000, PTE_R | PTE_W);
 
     // Map kernel code as read and execute
     kvmmap(kpgtbl, KERNBASE, KERNBASE, (uint32_t)etext - KERNBASE, PTE_R | PTE_X);

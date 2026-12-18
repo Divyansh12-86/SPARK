@@ -19,14 +19,16 @@ The project is architected with a staged development trajectory: transitioning f
 
 ### Memory Map
 
-| Address Range | Size | Destination / Device | Description |
+| Address Range | Active Size (Decode Window) | Destination / Device | Description |
 | :--- | :--- | :--- | :--- |
-| `0x0000_0000 - 0x0FFF_FFFF` | 256 MB | Instruction ROM | Initial boot code and firmware |
-| `0x1000_0000 - 0x1000_00FF` | 256 B | UART | 16550-compatible serial communication |
-| `0x2000_0000 - 0x2000_FFFF` | 64 KB | CLINT | Core Local Interruptor (mtime, mtimecmp) |
-| `0x8000_0000 - 0x87FF_FFFF` | 128 MB | Main Memory (RAM) | Execution memory (Kernel + User space) |
-| `0xC000_0000 - 0xC000_FFFF` | 64 KB | PLIC | Platform-Level Interrupt Controller |
-| `0xF000_0000 - 0xF001_2BFF` | 75 KB | Framebuffer | 320x240 8-bit software-rendered display |
+| `0x0000_0000 - 0x0000_1FFF` | 8 KB (256 MB window) | Instruction Boot ROM | Initial boot code and firmware (`MEM_DEPTH=2048`) |
+| `0x1000_0000 - 0x1000_00FF` | 256 B (16 MB window) | UART | 16550-compatible serial console + mouse MMIO |
+| `0x2000_0000 - 0x2000_FFFF` | 64 KB (16 MB window) | CLINT | Core Local Interruptor (`mtime`, `mtimecmp`) |
+| `0x3000_0000 - 0x3000_FFFF` | 64 KB (16 MB window) | PIM Subsystem | 2x 2 KB vector scratchpad buffers + MMIO control/result |
+| `0x4000_0000 - 0x4003_FFFF` | 256 KB (256 MB window) | RAMDisk Storage | 512-sector block storage device for xv6 rootfs |
+| `0x8000_0000 - 0x8003_FFFF` | 256 KB (256 MB window) | Main Memory (RAM) | Execution memory (Kernel + User space, `RAM_DEPTH=65536`) |
+| `0xC000_0000 - 0xC000_FFFF` | 64 KB (256 MB window) | PLIC | Platform-Level Interrupt Controller |
+| `0xF000_0000 - 0xF004_AFFF` | 300 KB bus span (256 MB window) | Framebuffer | 320x240 12-bit RGB444 software-rendered display |
 
 ---
 
@@ -56,6 +58,8 @@ All PIM instructions utilize the standard RISC-V `custom-1` opcode (`0b0101011`)
 - `pim.vsum rd, rs1`: Row/matrix reduction sum.
 - `pim.cfg rs1, imm`: Configure array base address, vector stride, and operation length.
 - `pim.vfill rs1, imm, len`: Bulk-fill memory ranges (high-speed framebuffer clears and memory initialization).
+
+> **Scratchpad Boundary:** In Stage A (`main`), `pim_top` executes all 6 custom-1 instructions directly against its dedicated dual-port 2x 2 KB scratchpad buffers (`0x3000_0000`) with full pipeline stall and `rd` writeback. Cross-RAM DMA cache coherence is scoped for Stage B (`arch/sim-computer` AXI4/L2).
 
 ---
 
@@ -102,44 +106,44 @@ SPARK/
 ## Roadmap
 
 ### Phase 1: Single-Cycle RV32I Processor
-- [ ] RV32I Arithmetic Logic Unit (`alu.sv`) and self-checking testbench
-- [ ] 32x32-bit Register File with hardwired x0 zero register (`reg_file.sv`)
-- [ ] Immediate Generation Unit covering R, I, S, B, U, J formats (`imm_gen.sv`)
-- [ ] Main Control and ALU Control decoders (`ctrl_unit.sv`, `alu_ctrl.sv`)
-- [ ] Program Counter and Memory interface integration (`cpu_single.sv`)
-- [ ] Validation against standard RISC-V assembly compliance suites
+- [x] RV32I Arithmetic Logic Unit (`alu.sv`) and self-checking testbench
+- [x] 32x32-bit Register File with hardwired x0 zero register (`reg_file.sv`)
+- [x] Immediate Generation Unit covering R, I, S, B, U, J formats (`imm_gen.sv`)
+- [x] Main Control and ALU Control decoders (`ctrl_unit.sv`, `alu_ctrl.sv`)
+- [x] Program Counter and Memory interface integration (`cpu_single.sv`)
+- [x] Validation against standard RISC-V assembly compliance suites
 
 ### Phase 2: 5-Stage Pipelined Processor
-- [ ] Inter-stage Pipeline Registers (`IF/ID`, `ID/EX`, `EX/MEM`, `MEM/WB`)
-- [ ] Forwarding Unit for Data Hazards (RAW hazard resolution)
-- [ ] Hazard Detection Unit for Load-Use Stalls
-- [ ] Branch Misprediction Recovery and Pipeline Flush logic
+- [x] Inter-stage Pipeline Registers (`IF/ID`, `ID/EX`, `EX/MEM`, `MEM/WB`)
+- [x] Forwarding Unit for Data Hazards (RAW hazard resolution)
+- [x] Hazard Detection Unit for Load-Use Stalls
+- [x] Branch Misprediction Recovery and Pipeline Flush logic
 
 ### Phase 3: Privileged Architecture and CSR Support
-- [ ] Control and Status Register File (`csr_file.sv`)
-- [ ] Machine and Supervisor mode trap delegation and status registers
-- [ ] Custom instruction decoding pipeline hook
+- [x] Control and Status Register File (`csr_file.sv`)
+- [x] Machine and Supervisor mode trap delegation and status registers
+- [x] Custom instruction decoding pipeline hook
 
 ### Phase 4: SoC Infrastructure and Bus Interconnect
-- [ ] Address decoder and crossbar interconnect
-- [ ] 16550-compatible UART transmitter
-- [ ] Core Local Interruptor (CLINT) timer implementation
-- [ ] Platform-Level Interrupt Controller (PLIC)
+- [x] Address decoder and crossbar interconnect
+- [x] 16550-compatible UART transmitter
+- [x] Core Local Interruptor (CLINT) timer implementation
+- [x] Platform-Level Interrupt Controller (PLIC)
 
 ### Phase 5: Operating System Boot
-- [ ] Port and configure MIT xv6-riscv for RV32 execution
-- [ ] High-speed Verilator SoC simulation harness
-- [ ] Interactive terminal boot via simulated UART
+- [x] Port and configure MIT xv6-riscv for RV32 execution
+- [x] High-speed Verilator SoC simulation harness
+- [x] Interactive terminal boot via simulated UART
 
 ### Phase 6: PIM Extension Implementation and Benchmarking
-- [ ] PIM Memory Controller FSM and compute array
-- [ ] Vector addition, reduction, and matrix-vector benchmarks
-- [ ] Cycle count and bus transaction comparative analysis (CPU vs PIM)
+- [x] PIM Memory Controller FSM and compute array
+- [x] Vector addition, reduction, and matrix-vector benchmarks
+- [x] Cycle count and bus transaction comparative analysis (CPU vs PIM)
 
 ### Phase 7: Software-Rendered Display Controller
-- [ ] Minimal memory-mapped display controller (`vga_ctrl.sv`)
-- [ ] Framebuffer rendering integration with Python GUI harness
-- [ ] Hardware-accelerated memory fill demonstration
+- [x] Minimal memory-mapped display controller (`vga_ctrl.sv`)
+- [x] Framebuffer rendering integration with Python GUI harness
+- [x] Hardware-accelerated memory fill demonstration
 
 ---
 

@@ -47,8 +47,16 @@ module tb_cpu_privileged;
         .external_irq  (external_irq),
         .priv_mode_out   (priv_mode_out),
         .satp_out        (satp_out),
-        .ext_mem_rdata   (32'b0),
-        .ext_instr_rdata (32'b0),
+        .ext_mem_rdata        (32'b0),
+        .ext_instr_rdata      (32'b0),
+        .ext_stall            (1'b0),
+        .ext_illegal_instr    (1'b0),
+        .ext_page_fault       (1'b0),
+        .ext_page_fault_cause (31'b0),
+        .ext_page_fault_pc    (32'b0),
+        .ext_page_fault_val   (32'b0),
+        .ext_pim_wb_en        (1'b0),
+        .ext_pim_wb_data      (32'b0),
         .dbg_pc          (dbg_pc),
         .dbg_instr     (dbg_instr),
         .dbg_alu_result(dbg_alu_result),
@@ -190,6 +198,7 @@ module tb_cpu_privileged;
         $display("===============================================================");
         $display("");
 
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

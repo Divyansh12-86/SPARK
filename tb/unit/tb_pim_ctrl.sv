@@ -157,29 +157,29 @@ module tb_pim_ctrl;
     always #5 clk = ~clk;
 
     task write_word_a(input [ADDR_W+2:0] addr, input [31:0] data);
-        @(posedge clk);
+        @(negedge clk);
         buf_a_b_en    = 1;
         buf_a_b_we    = 1;
         buf_a_b_addr  = addr;
         buf_a_b_wdata = data;
-        @(posedge clk);
+        @(negedge clk);
         buf_a_b_en    = 0;
         buf_a_b_we    = 0;
     endtask
 
     task write_word_b(input [ADDR_W+2:0] addr, input [31:0] data);
-        @(posedge clk);
+        @(negedge clk);
         buf_b_b_en    = 1;
         buf_b_b_we    = 1;
         buf_b_b_addr  = addr;
         buf_b_b_wdata = data;
-        @(posedge clk);
+        @(negedge clk);
         buf_b_b_en    = 0;
         buf_b_b_we    = 0;
     endtask
 
     task read_word_a(input [ADDR_W+2:0] addr, output [31:0] data);
-        @(posedge clk);
+        @(negedge clk);
         buf_a_b_en    = 1;
         buf_a_b_we    = 0;
         buf_a_b_addr  = addr;
@@ -282,6 +282,7 @@ module tb_pim_ctrl;
 
         $display("=== PIM Controller Summary: %0d Passed, %0d Failed ===", pass_count, fail_count);
         if (fail_count == 0) $display("ALL PIM CONTROLLER TESTS PASSED!");
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

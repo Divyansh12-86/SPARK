@@ -6,13 +6,9 @@
 //              Capacity: 64 lines x 256 bits = 2048 Bytes (2 KB).
 //              Can hold 512 single-precision 32-bit words / integers.
 //
-//              Port A: 256-bit SIMD Execution Port (Single-cycle read/write)
-//                - Reads 8 parallel 32-bit elements simultaneously in 1 cycle
-//                - Writes 8 parallel 32-bit results back into buffer in 1 cycle
-//
-//              Port B: Refill/Writeback Memory/Bus Port
-//                - 32-bit word access (addressable per 32-bit word) or 256-bit wide
-//                - Supports concurrent read/write with Port A
+//              Refactored into 8 independent 1D synchronous BRAM banks (1 per
+//              32-bit SIMD lane) with single-process write arbitration so Vivado
+//              infers Block RAM with zero multi-driven nets.
 // ============================================================================
 
 module pim_buffer
@@ -45,38 +41,52 @@ module pim_buffer
     output logic [31:0]              portb_rdata
 );
 
-    // 64 entries of 8x 32-bit words
-    logic [7:0][31:0] mem [DEPTH-1:0];
-
-    // ------------------------------------------------------------------------
-    // Port A synchronous read and write
-    // ------------------------------------------------------------------------
-    always_ff @(posedge clk) begin
-        if (porta_en) begin
-            if (porta_we) begin
-                mem[porta_addr] <= porta_wdata;
-                porta_rdata     <= porta_wdata;
-            end else begin
-                porta_rdata     <= mem[porta_addr];
-            end
-        end
-    end
-
-    // ------------------------------------------------------------------------
-    // Port B synchronous read and write (32-bit word level)
-    // ------------------------------------------------------------------------
     wire [ADDR_WIDTH-1:0] portb_line = portb_addr[ADDR_WIDTH+2:3];
     wire [2:0]            portb_word = portb_addr[2:0];
 
+    logic [2:0]        portb_word_q;
+    logic [7:0][31:0]  lane_b_rdata;
+
     always_ff @(posedge clk) begin
         if (portb_en) begin
-            if (portb_we) begin
-                mem[portb_line][portb_word] <= portb_wdata;
-                portb_rdata                 <= portb_wdata;
-            end else begin
-                portb_rdata                 <= mem[portb_line][portb_word];
-            end
+            portb_word_q <= portb_word;
         end
     end
+
+    assign portb_rdata = lane_b_rdata[portb_word_q];
+
+    // 8 parallel 1D synchronous BRAM banks (one 32-bit bank per SIMD lane)
+    genvar g;
+    generate
+        for (g = 0; g < 8; g++) begin : gen_bank
+            (* ram_style = "block" *) logic [31:0] bank_mem [0:DEPTH-1];
+            logic [31:0] wdata_a_g;
+            assign wdata_a_g = porta_wdata[g];
+
+            always_ff @(posedge clk) begin
+                // Port A (SIMD) write takes priority over Port B (Bus) write
+                if (porta_en && porta_we) begin
+                    bank_mem[porta_addr] <= wdata_a_g;
+                    porta_rdata[g]       <= wdata_a_g;
+                end else if (portb_en && portb_we && (portb_word == g[2:0])) begin
+                    bank_mem[portb_line] <= portb_wdata;
+                end
+
+                // Port A synchronous read
+                if (porta_en && !porta_we) begin
+                    porta_rdata[g] <= bank_mem[porta_addr];
+                end
+
+                // Port B synchronous read
+                if (portb_en) begin
+                    if (portb_we && (portb_word == g[2:0])) begin
+                        lane_b_rdata[g] <= portb_wdata;
+                    end else begin
+                        lane_b_rdata[g] <= bank_mem[portb_line];
+                    end
+                end
+            end
+        end
+    endgenerate
 
 endmodule

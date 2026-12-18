@@ -14,6 +14,7 @@ module id_ex_reg
 (
     input  logic        clk,
     input  logic        rst_n,
+    input  logic        stall,          // 1 = freeze EX stage
     input  logic        flush,          // 1 = insert bubble (clears control signals)
 
     // Control signals from Decode
@@ -63,7 +64,7 @@ module id_ex_reg
 );
 
     always_ff @(posedge clk) begin
-        if (!rst_n || flush) begin
+        if (!rst_n) begin
             // Clear control signals to 0 (insert bubble / NOP)
             reg_write_ex   <= 1'b0;
             alu_src_ex     <= ALU_SRC_REG;
@@ -85,7 +86,29 @@ module id_ex_reg
             rd_addr_ex     <= 5'b0;
             opcode_ex      <= 7'b0;
             instr_ex       <= 32'h0000_0013; // NOP (addi x0, x0, 0)
-        end else begin
+        end else if (!stall) begin
+            if (flush) begin
+                reg_write_ex   <= 1'b0;
+                alu_src_ex     <= ALU_SRC_REG;
+                mem_write_ex   <= 1'b0;
+                mem_read_ex    <= 1'b0;
+                wb_src_ex      <= WB_SRC_ALU;
+                branch_ex      <= 1'b0;
+                jump_ex        <= 1'b0;
+                alu_op_hint_ex <= 2'b00;
+
+                pc_ex          <= 32'b0;
+                rs1_data_ex    <= 32'b0;
+                rs2_data_ex    <= 32'b0;
+                imm_ex         <= 32'b0;
+                funct3_ex      <= 3'b0;
+                funct7_5_ex    <= 1'b0;
+                rs1_addr_ex    <= 5'b0;
+                rs2_addr_ex    <= 5'b0;
+                rd_addr_ex     <= 5'b0;
+                opcode_ex      <= 7'b0;
+                instr_ex       <= 32'h0000_0013; // NOP (addi x0, x0, 0)
+            end else begin
             reg_write_ex   <= reg_write_id;
             alu_src_ex     <= alu_src_id;
             mem_write_ex   <= mem_write_id;
@@ -106,6 +129,7 @@ module id_ex_reg
             rd_addr_ex     <= rd_addr_id;
             opcode_ex      <= opcode_id;
             instr_ex       <= instr_id;
+            end
         end
     end
 

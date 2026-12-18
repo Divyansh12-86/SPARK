@@ -2,19 +2,8 @@
 // File:        dcache.sv
 // Project:     SPARK — SystemVerilog Processor Architecture for RISC-V Kernel-boot
 // Description: L1 Data Cache (4-Way Set-Associative, 4 KB, Write-Back, Write-Allocate).
-//
-//              Geometry:
-//                - Capacity:       4 KB
-//                - Line Size:      32 Bytes (8 Words)
-//                - Ways:           4
-//                - Sets:           32 Sets (Index: addr[9:5])
-//                - Tag:            22 bits (addr[31:10])
-//                - Offset:         5 bits  (addr[4:0])
-//
-//              Policies:
-//                - Write-Back:     Dirty lines written to memory only on eviction
-//                - Write-Allocate: Write misses fetch line first
-//                - MMIO Bypass:    Peripheral spaces (UART, CLINT, PLIC) bypass cache
+//              Refactored with 1D LUTRAM arrays (no async reset on data/tag)
+//              and uncacheable MMIO bypass (only 0x8000_0000-0x8FFF_FFFF cached).
 // ============================================================================
 
 module dcache (
@@ -49,57 +38,18 @@ module dcache (
     wire [2:0]  word_offset = addr[4:2];
     wire [1:0]  byte_offset = addr[1:0];
 
-    // Detect MMIO uncached peripheral access:
-    //   0x1000_0000: UART
-    //   0x2000_0000: CLINT
-    //   0xC000_0000: PLIC
-    wire is_mmio = (addr[31:24] == 8'h10) || (addr[31:24] == 8'h20) || (addr[31:28] == 4'hC);
+    // Only Main RAM (0x8000_0000 - 0x8FFF_FFFF) is cacheable; all peripherals bypass
+    wire is_mmio = (addr[31:28] != 4'h8);
 
-    // Cache Arrays: 4 Ways
-    logic        valid_array [0:NUM_SETS-1][0:NUM_WAYS-1];
-    logic        dirty_array [0:NUM_SETS-1][0:NUM_WAYS-1];
-    logic [21:0] tag_array   [0:NUM_SETS-1][0:NUM_WAYS-1];
-    logic [31:0] data_array  [0:NUM_SETS-1][0:NUM_WAYS-1][0:7];
+    // Control bit vectors (small FFs)
+    logic [NUM_SETS*NUM_WAYS-1:0] valid_bits;
+    logic [NUM_SETS*NUM_WAYS-1:0] dirty_bits;
+    logic [1:0]                   replace_ptr [0:NUM_SETS-1];
 
-    // Simple replacement counter per set
-    logic [1:0] replace_ptr [0:NUM_SETS-1];
-
-    // Hit Detection across 4 ways
+    // Per-way 1D LUTRAM arrays (1 read port + 1 write port per way for clean Vivado RAM inference)
     logic [NUM_WAYS-1:0] way_hit;
-    always_comb begin
-        for (int w = 0; w < NUM_WAYS; w++) begin
-            way_hit[w] = valid_array[set_idx][w] && (tag_array[set_idx][w] == tag);
-        end
-    end
-
-    wire cache_hit = (|way_hit) && req_valid && (!is_mmio);
-    assign hit     = cache_hit;
-
-    // Word read multiplexer
-    logic [31:0] raw_cache_word;
-    always_comb begin
-        raw_cache_word = 32'b0;
-        for (int w = 0; w < NUM_WAYS; w++) begin
-            if (way_hit[w]) raw_cache_word = data_array[set_idx][w][word_offset];
-        end
-    end
-
-    // Format read data based on funct3 (LB, LH, LW, LBU, LHU)
-    logic [7:0]  sel_byte;
-    logic [15:0] sel_half;
-    always_comb begin
-        sel_byte = raw_cache_word[byte_offset*8 +: 8];
-        sel_half = byte_offset[1] ? raw_cache_word[31:16] : raw_cache_word[15:0];
-
-        case (funct3)
-            3'b000:  rdata = {{24{sel_byte[7]}}, sel_byte}; // LB
-            3'b001:  rdata = {{16{sel_half[15]}}, sel_half}; // LH
-            3'b010:  rdata = raw_cache_word;                // LW
-            3'b100:  rdata = {24'b0, sel_byte};             // LBU
-            3'b101:  rdata = {16'b0, sel_half};             // LHU
-            default: rdata = raw_cache_word;
-        endcase
-    end
+    logic [21:0]         way_tag_rdata  [0:NUM_WAYS-1];
+    logic [31:0]         way_data_rdata [0:NUM_WAYS-1];
 
     // FSM States
     typedef enum logic [2:0] {
@@ -111,12 +61,107 @@ module dcache (
     } state_t;
 
     state_t state;
-    logic [2:0] burst_cnt;
-    logic [1:0] victim_way;
+    logic [2:0]  burst_cnt;
+    logic [1:0]  victim_way;
+    logic [31:0] mmio_rdata_q;
+    logic        mmio_done_q;
 
-    assign stall = req_valid && (!cache_hit);
+    wire cache_hit = (|way_hit) && req_valid && (!is_mmio);
+    assign hit     = cache_hit;
 
-    // Compute updated word for sub-word store writes
+    // Single shared read address & write control across per-way arrays
+    logic [7:0]          data_rd_addr;
+    logic [NUM_WAYS-1:0] data_wr_en;
+    logic [7:0]          data_wr_addr;
+    logic [31:0]         data_wr_val;
+    logic [NUM_WAYS-1:0] tag_wr_en;
+    logic [31:0]         raw_cache_word;
+
+    always_comb begin
+        if (state == WRITEBACK) begin
+            data_rd_addr = {set_idx, burst_cnt + 3'd1};
+        end else if (state == IDLE && req_valid && !is_mmio && !cache_hit) begin
+            data_rd_addr = {set_idx, 3'd0};
+        end else begin
+            data_rd_addr = {set_idx, word_offset};
+        end
+
+        data_wr_en   = '0;
+        data_wr_addr = {set_idx, word_offset};
+        data_wr_val  = 32'b0;
+        tag_wr_en    = '0;
+
+        if (state == IDLE && req_valid && !is_mmio && cache_hit && we) begin
+            data_wr_en   = way_hit;
+            data_wr_addr = {set_idx, word_offset};
+            data_wr_val  = apply_store(raw_cache_word, wdata, funct3, byte_offset);
+        end else if (state == REFILL && mem_valid) begin
+            data_wr_en[victim_way] = 1'b1;
+            data_wr_addr           = {set_idx, burst_cnt};
+            data_wr_val            = (we && (burst_cnt == word_offset)) ?
+                                     apply_store(mem_rdata, wdata, funct3, byte_offset) : mem_rdata;
+            if (burst_cnt == 3'd7) begin
+                tag_wr_en[victim_way] = 1'b1;
+            end
+        end
+    end
+
+    genvar gw;
+    generate
+        for (gw = 0; gw < NUM_WAYS; gw++) begin : gen_way
+            (* ram_style = "distributed" *) logic [21:0] way_tag  [0:NUM_SETS-1];
+            (* ram_style = "distributed" *) logic [31:0] way_data [0:NUM_SETS*8-1];
+
+            always_ff @(posedge clk) begin
+                if (tag_wr_en[gw]) begin
+                    way_tag[set_idx] <= tag;
+                end
+                if (data_wr_en[gw]) begin
+                    way_data[data_wr_addr] <= data_wr_val;
+                end
+            end
+
+            assign way_tag_rdata[gw]  = way_tag[set_idx];
+            assign way_data_rdata[gw] = way_data[data_rd_addr];
+            assign way_hit[gw]        = valid_bits[{set_idx, gw[1:0]}] && (way_tag_rdata[gw] == tag);
+        end
+    endgenerate
+
+    // Word read multiplexer (cache hit vs MMIO bypass)
+    always_comb begin
+        raw_cache_word = 32'b0;
+        if (is_mmio && mmio_done_q) begin
+            raw_cache_word = mmio_rdata_q;
+        end else begin
+            for (int w = 0; w < NUM_WAYS; w++) begin
+                if (way_hit[w]) begin
+                    raw_cache_word = way_data_rdata[w];
+                end
+            end
+        end
+    end
+
+    // Format read data based on funct3 (LB, LH, LW, LBU, LHU)
+    // Note: MMIO peripherals (e.g. 16550 UART at 0x1000_0005) place byte registers in bits [7:0]
+    logic [7:0]  sel_byte;
+    logic [15:0] sel_half;
+    wire  [1:0]  eff_boff = is_mmio ? 2'b00 : byte_offset;
+    always_comb begin
+        sel_byte = raw_cache_word[eff_boff*8 +: 8];
+        sel_half = eff_boff[1] ? raw_cache_word[31:16] : raw_cache_word[15:0];
+
+        case (funct3)
+            3'b000:  rdata = {{24{sel_byte[7]}}, sel_byte}; // LB
+            3'b001:  rdata = {{16{sel_half[15]}}, sel_half}; // LH
+            3'b010:  rdata = raw_cache_word;                // LW
+            3'b100:  rdata = {24'b0, sel_byte};             // LBU
+            3'b101:  rdata = {16'b0, sel_half};             // LHU
+            default: rdata = raw_cache_word;
+        endcase
+    end
+
+    assign stall = req_valid && (is_mmio ? !mmio_done_q : !cache_hit);
+
     function automatic logic [31:0] apply_store(
         input logic [31:0] orig,
         input logic [31:0] val,
@@ -127,44 +172,38 @@ module dcache (
         res = orig;
         case (f3)
             3'b000: res[boff*8 +: 8] = val[7:0]; // SB
-            3'b001: begin                       // SH
+            3'b001: begin                        // SH
                 if (boff[1]) res[31:16] = val[15:0];
                 else         res[15:0]  = val[15:0];
             end
-            default: res = val;                 // SW
+            default: res = val;                  // SW
         endcase
         return res;
     endfunction
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            state      <= IDLE;
-            mem_req    <= 1'b0;
-            mem_we     <= 1'b0;
-            mem_addr   <= 32'b0;
-            mem_wdata  <= 32'b0;
-            burst_cnt  <= 3'b0;
-            victim_way <= 2'b0;
-
+            state        <= IDLE;
+            mem_req      <= 1'b0;
+            mem_we       <= 1'b0;
+            mem_addr     <= 32'b0;
+            mem_wdata    <= 32'b0;
+            burst_cnt    <= 3'b0;
+            victim_way   <= 2'b0;
+            mmio_rdata_q <= 32'b0;
+            mmio_done_q  <= 1'b0;
+            valid_bits   <= '0;
+            dirty_bits   <= '0;
             for (int s = 0; s < NUM_SETS; s++) begin
                 replace_ptr[s] <= 2'b0;
-                for (int w = 0; w < NUM_WAYS; w++) begin
-                    valid_array[s][w] <= 1'b0;
-                    dirty_array[s][w] <= 1'b0;
-                    tag_array[s][w]   <= 22'b0;
-                    for (int i = 0; i < 8; i++) begin
-                        data_array[s][w][i] <= 32'b0;
-                    end
-                end
             end
         end else begin
+            mmio_done_q <= 1'b0;
             case (state)
                 IDLE: begin
                     mem_req <= 1'b0;
-
                     if (req_valid) begin
                         if (is_mmio) begin
-                            // Bypass cache directly to bus for MMIO peripherals
                             mem_req   <= 1'b1;
                             mem_we    <= we;
                             mem_addr  <= addr;
@@ -172,29 +211,26 @@ module dcache (
                             state     <= MMIO_WAIT;
                         end else if (cache_hit) begin
                             if (we) begin
-                                // Write Hit: update word and mark line dirty
                                 for (int w = 0; w < NUM_WAYS; w++) begin
                                     if (way_hit[w]) begin
-                                        data_array[set_idx][w][word_offset] <=
-                                            apply_store(data_array[set_idx][w][word_offset], wdata, funct3, byte_offset);
-                                        dirty_array[set_idx][w] <= 1'b1;
+                                        dirty_bits[{set_idx, w[1:0]}] <= 1'b1;
                                     end
                                 end
                             end
                         end else begin
-                            // Cache Miss
-                            victim_way <= replace_ptr[set_idx];
-                            if (valid_array[set_idx][replace_ptr[set_idx]] &&
-                                dirty_array[set_idx][replace_ptr[set_idx]]) begin
-                                // Victim is dirty -> must write back to memory first
+                            logic [1:0] vway;
+                            logic [6:0] vslot;
+                            vway       = replace_ptr[set_idx];
+                            vslot      = {set_idx, vway};
+                            victim_way <= vway;
+                            if (valid_bits[vslot] && dirty_bits[vslot]) begin
                                 state     <= WRITEBACK;
                                 mem_req   <= 1'b1;
                                 mem_we    <= 1'b1;
-                                mem_addr  <= {tag_array[set_idx][replace_ptr[set_idx]], set_idx, 5'b0};
-                                mem_wdata <= data_array[set_idx][replace_ptr[set_idx]][0];
+                                mem_addr  <= {way_tag_rdata[vway], set_idx, 5'b0};
+                                mem_wdata <= way_data_rdata[vway];
                                 burst_cnt <= 3'b0;
                             end else begin
-                                // Victim clean or invalid -> start refill
                                 state     <= REFILL;
                                 mem_req   <= 1'b1;
                                 mem_we    <= 1'b0;
@@ -208,7 +244,6 @@ module dcache (
                 WRITEBACK: begin
                     if (mem_ready) begin
                         if (burst_cnt == 3'd7) begin
-                            // Writeback finished -> start refill
                             state     <= REFILL;
                             mem_we    <= 1'b0;
                             mem_addr  <= {addr[31:5], 5'b0};
@@ -216,30 +251,22 @@ module dcache (
                         end else begin
                             burst_cnt <= burst_cnt + 3'd1;
                             mem_addr  <= mem_addr + 32'd4;
-                            mem_wdata <= data_array[set_idx][victim_way][burst_cnt + 3'd1];
+                            mem_wdata <= way_data_rdata[victim_way];
                         end
                     end
                 end
 
                 REFILL: begin
                     if (mem_valid) begin
-                        data_array[set_idx][victim_way][burst_cnt] <= mem_rdata;
+                        logic [6:0] vslot;
+                        vslot = {set_idx, victim_way};
 
                         if (burst_cnt == 3'd7) begin
-                            mem_req <= 1'b0;
-                            valid_array[set_idx][victim_way] <= 1'b1;
-                            tag_array[set_idx][victim_way]   <= tag;
-                            dirty_array[set_idx][victim_way] <= 1'b0;
-                            replace_ptr[set_idx]             <= replace_ptr[set_idx] + 2'd1;
-
-                            // If this miss was caused by a store, apply the write immediately
-                            if (we) begin
-                                data_array[set_idx][victim_way][word_offset] <=
-                                    apply_store(mem_rdata, wdata, funct3, byte_offset);
-                                dirty_array[set_idx][victim_way] <= 1'b1;
-                            end
-
-                            state <= FINISH;
+                            mem_req              <= 1'b0;
+                            valid_bits[vslot]    <= 1'b1;
+                            dirty_bits[vslot]    <= we;
+                            replace_ptr[set_idx] <= replace_ptr[set_idx] + 2'd1;
+                            state                <= FINISH;
                         end else begin
                             burst_cnt <= burst_cnt + 3'd1;
                             mem_addr  <= mem_addr + 32'd4;
@@ -249,8 +276,10 @@ module dcache (
 
                 MMIO_WAIT: begin
                     if (mem_ready || mem_valid) begin
-                        mem_req <= 1'b0;
-                        state   <= FINISH;
+                        mem_req      <= 1'b0;
+                        mmio_rdata_q <= mem_rdata;
+                        mmio_done_q  <= 1'b1;
+                        state        <= FINISH;
                     end
                 end
 

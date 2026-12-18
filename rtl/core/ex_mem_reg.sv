@@ -12,6 +12,8 @@ module ex_mem_reg
 (
     input  logic        clk,
     input  logic        rst_n,
+    input  logic        stall,
+    input  logic        flush,
 
     // Control signals from Execute
     input  logic        reg_write_ex,
@@ -24,6 +26,7 @@ module ex_mem_reg
     input  logic [31:0] write_data_ex,  // Forwarded rs2 data to be written to memory
     input  logic [4:0]  rd_addr_ex,
     input  logic [2:0]  funct3_ex,      // Memory access width (SB, SH, SW, etc.)
+    input  logic [31:0] pc_ex,
     input  logic [31:0] pc_plus4_ex,
 
     // Registered outputs to Memory
@@ -36,6 +39,7 @@ module ex_mem_reg
     output logic [31:0] write_data_mem,
     output logic [4:0]  rd_addr_mem,
     output logic [2:0]  funct3_mem,
+    output logic [31:0] pc_mem,
     output logic [31:0] pc_plus4_mem
 );
 
@@ -50,18 +54,33 @@ module ex_mem_reg
             write_data_mem <= 32'b0;
             rd_addr_mem    <= 5'b0;
             funct3_mem     <= 3'b0;
+            pc_mem         <= 32'b0;
             pc_plus4_mem   <= 32'b0;
-        end else begin
-            reg_write_mem  <= reg_write_ex;
-            mem_write_mem  <= mem_write_ex;
-            mem_read_mem   <= mem_read_ex;
-            wb_src_mem     <= wb_src_ex;
+        end else if (!stall) begin
+            if (flush) begin
+                reg_write_mem  <= 1'b0;
+                mem_write_mem  <= 1'b0;
+                mem_read_mem   <= 1'b0;
+                wb_src_mem     <= WB_SRC_ALU;
+                alu_result_mem <= 32'b0;
+                write_data_mem <= 32'b0;
+                rd_addr_mem    <= 5'b0;
+                funct3_mem     <= 3'b0;
+                pc_mem         <= 32'b0;
+                pc_plus4_mem   <= 32'b0;
+            end else begin
+                reg_write_mem  <= reg_write_ex;
+                mem_write_mem  <= mem_write_ex;
+                mem_read_mem   <= mem_read_ex;
+                wb_src_mem     <= wb_src_ex;
 
-            alu_result_mem <= alu_result_ex;
-            write_data_mem <= write_data_ex;
-            rd_addr_mem    <= rd_addr_ex;
-            funct3_mem     <= funct3_ex;
-            pc_plus4_mem   <= pc_plus4_ex;
+                alu_result_mem <= alu_result_ex;
+                write_data_mem <= write_data_ex;
+                rd_addr_mem    <= rd_addr_ex;
+                funct3_mem     <= funct3_ex;
+                pc_mem         <= pc_ex;
+                pc_plus4_mem   <= pc_plus4_ex;
+            end
         end
     end
 

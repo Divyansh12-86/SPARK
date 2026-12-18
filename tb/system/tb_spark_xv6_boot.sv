@@ -210,6 +210,7 @@ module tb_spark_xv6_boot;
             $display(">>> SOME TESTS FAILED! <<<\n");
         end
 
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

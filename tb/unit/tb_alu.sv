@@ -567,6 +567,7 @@ module tb_alu;
         $display("==========================================================");
         $display("");
 
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

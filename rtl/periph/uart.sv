@@ -113,6 +113,7 @@ module uart #(
     assign rx_fifo_pop  = rbr_read_pulse && (rx_fifo_count > 7'd0);
 
     logic [7:0] rbr;
+    logic [7:0] rbr_hold;
     assign rbr = rx_fifo[rx_fifo_rptr];
     logic rx_data_ready;
     assign rx_data_ready = (rx_fifo_count > 7'd0);
@@ -144,7 +145,7 @@ module uart #(
     always_comb begin
         if (cs && read_en) begin
             case (addr)
-                3'h0:    read_data = {24'b0, rbr};
+                3'h0:    read_data = {24'b0, prev_rbr_read ? rbr_hold : rbr};
                 3'h1:    read_data = {24'b0, ier};
                 3'h2:    read_data = rx_data_ready ? 32'h0000_0004 : (ier[1] ? 32'h0000_0002 : 32'h0000_0001);
                 3'h5:    read_data = {24'b0, lsr};
@@ -178,7 +179,11 @@ module uart #(
             rx_fifo_wptr  <= 6'd0;
             rx_fifo_rptr  <= 6'd0;
             rx_fifo_count <= 7'd0;
+            rbr_hold      <= 8'd0;
         end else begin
+            if (rx_fifo_pop) begin
+                rbr_hold <= rbr;
+            end
             // FIFO management
             if (rx_fifo_push && !rx_fifo_pop) begin
                 rx_fifo[rx_fifo_wptr] <= rx_shift_reg;

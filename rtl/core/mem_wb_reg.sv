@@ -12,6 +12,7 @@ module mem_wb_reg
 (
     input  logic        clk,
     input  logic        rst_n,
+    input  logic        stall,
 
     // Control signals from Memory stage
     input  logic        reg_write_mem,
@@ -41,7 +42,7 @@ module mem_wb_reg
             mem_read_data_wb <= 32'b0;
             rd_addr_wb       <= 5'b0;
             pc_plus4_wb      <= 32'b0;
-        end else begin
+        end else if (!stall) begin
             reg_write_wb     <= reg_write_mem;
             wb_src_wb        <= wb_src_mem;
             alu_result_wb    <= alu_result_mem;

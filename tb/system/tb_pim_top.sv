@@ -255,6 +255,7 @@ module tb_pim_top;
             $display(">>> SOME TESTS FAILED: %0d failures <<<", fail_count);
         end
 
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

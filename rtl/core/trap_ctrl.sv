@@ -17,6 +17,10 @@ module trap_ctrl
     input  logic [31:0] current_pc,
     input  logic [1:0]  priv_mode,
     input  logic        illegal_instr,
+    input  logic        page_fault,
+    input  logic [30:0] page_fault_cause,
+    input  logic [31:0] page_fault_pc,
+    input  logic [31:0] page_fault_val,
 
     // Interrupt signals from CSR file
     input  logic        irq_pending,
@@ -86,7 +90,15 @@ module trap_ctrl
         // --------------------------------------------------------------------
         // 2. Synchronous Exceptions (ECALL, EBREAK, Illegal Instruction)
         // --------------------------------------------------------------------
-        else if (illegal_instr) begin
+        else if (page_fault) begin
+            trap_enter        = 1'b1;
+            trap_is_interrupt = 1'b0;
+            trap_cause        = page_fault_cause;
+            trap_pc           = page_fault_pc;
+            trap_val          = page_fault_val;
+            trap_redirect     = 1'b1;
+            trap_pc_target    = mtvec;
+        end else if (illegal_instr) begin
             trap_enter        = 1'b1;
             trap_is_interrupt = 1'b0;
             trap_cause        = EXC_ILLEGAL_OP;

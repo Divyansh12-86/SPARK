@@ -137,6 +137,7 @@ module tb_pim_simd_alu;
 
         $display("=== PIM SIMD ALU Summary: %0d Passed, %0d Failed ===", pass_count, fail_count);
         if (fail_count == 0) $display("ALL PIM SIMD ALU TESTS PASSED!");
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

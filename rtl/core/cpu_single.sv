@@ -20,7 +20,7 @@ module cpu_single
 #(
     parameter logic [31:0] RESET_ADDR = 32'h0000_0000,
     parameter int          MEM_DEPTH  = 1024,
-    parameter string       INIT_FILE  = ""
+    parameter              INIT_FILE  = ""
 ) (
     input  logic        clk,
     input  logic        rst_n,

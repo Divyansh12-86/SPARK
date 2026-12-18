@@ -44,6 +44,10 @@ SRCS = $(RTL_DIR)/pkg/riscv_pkg.sv \
        $(RTL_DIR)/core/hazard_unit.sv \
        $(RTL_DIR)/core/csr_file.sv \
        $(RTL_DIR)/core/trap_ctrl.sv \
+       $(RTL_DIR)/core/tlb.sv \
+       $(RTL_DIR)/core/mmu_sv32.sv \
+       $(RTL_DIR)/core/icache.sv \
+       $(RTL_DIR)/core/dcache.sv \
        $(RTL_DIR)/core/cpu_pipe.sv \
        $(RTL_DIR)/core/custom_decoder.sv \
        $(RTL_DIR)/periph/uart.sv \

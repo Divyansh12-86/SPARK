@@ -69,7 +69,7 @@ module tb_pim_buffer;
         $display("=== PIM Buffer Unit Verification Start ===");
 
         // Test 1: Write 256-bit line via Port A, read back via Port A
-        @(posedge clk);
+        @(negedge clk);
         porta_en   = 1;
         porta_we   = 1;
         porta_addr = 6'd0;
@@ -77,7 +77,7 @@ module tb_pim_buffer;
             porta_wdata[i] = 32'h1000 + i;
         end
 
-        @(posedge clk);
+        @(negedge clk);
         porta_we   = 0;
         porta_addr = 6'd0;
 
@@ -94,7 +94,7 @@ module tb_pim_buffer;
 
         // Test 2: Read individual words of Line 0 via Port B
         for (int i = 0; i < 8; i++) begin
-            @(posedge clk);
+            @(negedge clk);
             portb_en   = 1;
             portb_we   = 0;
             portb_addr = {6'd0, i[2:0]};
@@ -110,13 +110,13 @@ module tb_pim_buffer;
 
         // Test 3: Write via Port B, read via Port A
         // Write line 2 word 3 = 0xCAFEBABE
-        @(posedge clk);
+        @(negedge clk);
         portb_en   = 1;
         portb_we   = 1;
         portb_addr = {6'd2, 3'd3};
         portb_wdata = 32'hCAFEBABE;
 
-        @(posedge clk);
+        @(negedge clk);
         portb_we   = 0;
         porta_en   = 1;
         porta_we   = 0;
@@ -134,6 +134,7 @@ module tb_pim_buffer;
 
         $display("=== PIM Buffer Summary: %0d Passed, %0d Failed ===", pass_count, fail_count);
         if (fail_count == 0) $display("ALL PIM BUFFER TESTS PASSED!");
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 

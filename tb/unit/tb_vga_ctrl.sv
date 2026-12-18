@@ -95,20 +95,20 @@ module tb_vga_ctrl;
 
     // Bus write task
     task vram_write(input [31:0] addr, input [31:0] data);
-        @(posedge clk);
+        @(negedge clk);
         bus_cs    = 1;
         bus_we    = 1;
         bus_re    = 0;
         bus_addr  = addr;
         bus_wdata = data;
-        @(posedge clk);
+        @(negedge clk);
         bus_cs    = 0;
         bus_we    = 0;
     endtask
 
     // Bus read task
     task vram_read(input [31:0] addr, output [31:0] data);
-        @(posedge clk);
+        @(negedge clk);
         bus_cs    = 1;
         bus_we    = 0;
         bus_re    = 1;
@@ -216,6 +216,7 @@ module tb_vga_ctrl;
         end
 
         if (signal_file != 0) $fclose(signal_file);
+        if (fail_count > 0) $fatal(1, "TESTBENCH FAILED: %0d error(s)", fail_count);
         $finish;
     end
 
