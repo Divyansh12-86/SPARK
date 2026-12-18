@@ -145,7 +145,7 @@ module tb_spark_xv6_boot;
                 #1200000; // 1.2 ms to complete filesystem mount and shell boot
             end
             begin
-                #15000000; // 15 ms timeout
+                #30000000; // 30 ms timeout (accounts for banked DRAM + L2 cold refills)
             end
         join_any
 

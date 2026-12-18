@@ -132,7 +132,8 @@ module soc_top #(
         .rdata_plic        (rdata_plic),
 
         .cs_ram            (cs_ram),
-        .rdata_ram         (rdata_ram)
+        .rdata_ram         (rdata_ram),
+        .rdata_perf        (32'b0)
     );
 
     // ========================================================================

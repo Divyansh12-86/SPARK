@@ -59,7 +59,23 @@ module pim_top
     // Interrupt & Status
     // ------------------------------------------------------------------------
     output logic              pim_busy,
-    output logic              pim_irq
+    output logic              pim_irq,
+
+    // ------------------------------------------------------------------------
+    // Stage B1: Coherent Near-Memory Main-RAM Mode Ports
+    // ------------------------------------------------------------------------
+    output logic              coh_maint_req,
+    output logic [31:0]       coh_maint_base,
+    output logic [31:0]       coh_maint_len,
+    input  logic              coh_maint_done,
+
+    output logic              dram_pim_req,
+    output logic              dram_pim_we,
+    output logic [31:0]       dram_pim_addr,
+    output logic [7:0][31:0]  dram_pim_wdata,
+    input  logic [7:0][31:0]  dram_pim_rdata,
+    input  logic              dram_pim_ready,
+    output logic              pim_active
 );
 
     localparam int ADDR_W = $clog2(BUFFER_LINES);
@@ -88,9 +104,187 @@ module pim_top
     assign effective_cmd_rs1   = cpu_cmd_valid ? cpu_cmd_rs1 : mmio_cmd_rs1;
     assign effective_cmd_rs2   = cpu_cmd_valid ? cpu_cmd_rs2 : mmio_cmd_rs2;
 
-    assign cpu_cmd_ready = ctrl_cmd_ready;
-    assign cpu_cmd_rd    = ctrl_cmd_rd;
-    assign cpu_cmd_done  = ctrl_cmd_done;
+    wire is_dram_cmd = (effective_cmd_op != PIM_CFG) &&
+                       ((effective_cmd_rs1[31:28] == 4'h8) || (effective_cmd_rs2[31:28] == 4'h8));
+
+    // Near-Memory DRAM FSM
+    typedef enum logic [2:0] {
+        NM_IDLE      = 3'd0,
+        NM_COH_FLUSH = 3'd1,
+        NM_RD_A      = 3'd2,
+        NM_RD_B      = 3'd3,
+        NM_EXEC      = 3'd4,
+        NM_WR_DST    = 3'd5,
+        NM_DONE      = 3'd6
+    } nm_state_t;
+
+    nm_state_t         nm_state;
+    logic [15:0]       nm_vlen_q;
+    logic [15:0]       nm_line_cnt_q;
+    logic [15:0]       nm_line_idx_q;
+    pim_op_t           nm_op_q;
+    logic [31:0]       nm_rs1_q;
+    logic [31:0]       nm_rs2_q;
+    logic [7:0][31:0]  nm_vec_a_q;
+    logic [7:0][31:0]  nm_vec_b_q;
+    logic [7:0][31:0]  nm_res_q;
+    logic [31:0]       nm_accum_q;
+    logic [31:0]       nm_rd_q;
+    logic              nm_done_q;
+    logic              nm_dram_sent_q;
+
+    assign cpu_cmd_ready = ctrl_cmd_ready && (nm_state == NM_IDLE);
+    assign cpu_cmd_rd    = nm_done_q ? nm_rd_q : ctrl_cmd_rd;
+    assign cpu_cmd_done  = ctrl_cmd_done || nm_done_q;
+    assign pim_active    = pim_busy || (nm_state != NM_IDLE);
+
+    assign coh_maint_req  = (nm_state == NM_COH_FLUSH);
+    assign coh_maint_base = nm_rs1_q;
+    assign coh_maint_len  = 32'd0; // Flush all dirty lines in range/cache
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            nm_state       <= NM_IDLE;
+            nm_vlen_q      <= 16'd8;
+            nm_line_cnt_q  <= 16'd1;
+            nm_line_idx_q  <= 16'd0;
+            nm_op_q        <= PIM_VADD;
+            nm_rs1_q       <= 32'b0;
+            nm_rs2_q       <= 32'b0;
+            nm_vec_a_q     <= '0;
+            nm_vec_b_q     <= '0;
+            nm_res_q       <= '0;
+            nm_accum_q     <= 32'b0;
+            nm_rd_q        <= 32'b0;
+            nm_done_q      <= 1'b0;
+            nm_dram_sent_q <= 1'b0;
+            dram_pim_req   <= 1'b0;
+            dram_pim_we    <= 1'b0;
+            dram_pim_addr  <= 32'b0;
+            dram_pim_wdata <= '0;
+        end else begin
+            nm_done_q    <= 1'b0;
+            dram_pim_req <= 1'b0;
+
+            if (effective_cmd_valid && (effective_cmd_op == PIM_CFG)) begin
+                nm_vlen_q <= (effective_cmd_rs1[15:0] != 16'd0) ? effective_cmd_rs1[15:0] : 16'd8;
+            end
+
+            case (nm_state)
+                NM_IDLE: begin
+                    nm_dram_sent_q <= 1'b0;
+                    if (effective_cmd_valid && is_dram_cmd) begin
+                        nm_op_q       <= effective_cmd_op;
+                        nm_rs1_q      <= effective_cmd_rs1;
+                        nm_rs2_q      <= effective_cmd_rs2;
+                        nm_line_idx_q <= 16'd0;
+                        nm_line_cnt_q <= (nm_vlen_q > 16'd7) ? (nm_vlen_q >> 3) : 16'd1;
+                        nm_accum_q    <= 32'b0;
+                        nm_state      <= NM_COH_FLUSH;
+                    end
+                end
+
+                NM_COH_FLUSH: begin
+                    if (coh_maint_done) begin
+                        nm_dram_sent_q <= 1'b0;
+                        nm_state       <= NM_RD_A;
+                    end
+                end
+
+                NM_RD_A: begin
+                    if (!nm_dram_sent_q) begin
+                        dram_pim_req   <= 1'b1;
+                        dram_pim_we    <= 1'b0;
+                        dram_pim_addr  <= nm_rs1_q + {11'b0, nm_line_idx_q, 5'b0};
+                        nm_dram_sent_q <= 1'b1;
+                    end else if (dram_pim_ready) begin
+                        nm_vec_a_q     <= dram_pim_rdata;
+                        nm_dram_sent_q <= 1'b0;
+                        if (nm_op_q == PIM_VADD || nm_op_q == PIM_VAND || nm_op_q == PIM_VMAC) begin
+                            nm_state <= NM_RD_B;
+                        end else begin
+                            nm_state <= NM_EXEC;
+                        end
+                    end else begin
+                        dram_pim_req <= 1'b1;
+                    end
+                end
+
+                NM_RD_B: begin
+                    if (!nm_dram_sent_q) begin
+                        dram_pim_req   <= 1'b1;
+                        dram_pim_we    <= 1'b0;
+                        dram_pim_addr  <= nm_rs2_q + {11'b0, nm_line_idx_q, 5'b0};
+                        nm_dram_sent_q <= 1'b1;
+                    end else if (dram_pim_ready) begin
+                        nm_vec_b_q     <= dram_pim_rdata;
+                        nm_dram_sent_q <= 1'b0;
+                        nm_state       <= NM_EXEC;
+                    end else begin
+                        dram_pim_req <= 1'b1;
+                    end
+                end
+
+                NM_EXEC: begin
+                    logic [31:0] line_sum;
+                    line_sum = 32'b0;
+                    for (int i = 0; i < 8; i++) begin
+                        case (nm_op_q)
+                            PIM_VADD:  nm_res_q[i] <= nm_vec_a_q[i] + nm_vec_b_q[i];
+                            PIM_VAND:  nm_res_q[i] <= nm_vec_a_q[i] & nm_vec_b_q[i];
+                            PIM_VFILL: nm_res_q[i] <= nm_rs2_q;
+                            PIM_VSUM:  line_sum = line_sum + nm_vec_a_q[i];
+                            PIM_VMAC:  line_sum = line_sum + (nm_vec_a_q[i] * nm_vec_b_q[i]);
+                            default:   nm_res_q[i] <= nm_vec_a_q[i];
+                        endcase
+                    end
+                    if (nm_op_q == PIM_VSUM || nm_op_q == PIM_VMAC) begin
+                        nm_accum_q <= nm_accum_q + line_sum;
+                        if (nm_line_idx_q + 16'd1 >= nm_line_cnt_q) begin
+                            nm_rd_q  <= nm_accum_q + line_sum;
+                            nm_state <= NM_DONE;
+                        end else begin
+                            nm_line_idx_q  <= nm_line_idx_q + 16'd1;
+                            nm_dram_sent_q <= 1'b0;
+                            nm_state       <= NM_RD_A;
+                        end
+                    end else begin
+                        nm_dram_sent_q <= 1'b0;
+                        nm_state       <= NM_WR_DST;
+                    end
+                end
+
+                NM_WR_DST: begin
+                    if (!nm_dram_sent_q) begin
+                        dram_pim_req   <= 1'b1;
+                        dram_pim_we    <= 1'b1;
+                        dram_pim_addr  <= ((nm_op_q == PIM_VFILL) ? nm_rs1_q : nm_rs2_q) + {11'b0, nm_line_idx_q, 5'b0};
+                        dram_pim_wdata <= nm_res_q;
+                        nm_dram_sent_q <= 1'b1;
+                    end else if (dram_pim_ready) begin
+                        nm_dram_sent_q <= 1'b0;
+                        if (nm_line_idx_q + 16'd1 >= nm_line_cnt_q) begin
+                            nm_rd_q  <= 32'b0;
+                            nm_state <= NM_DONE;
+                        end else begin
+                            nm_line_idx_q <= nm_line_idx_q + 16'd1;
+                            nm_state      <= NM_RD_A;
+                        end
+                    end else begin
+                        dram_pim_req <= 1'b1;
+                        dram_pim_we  <= 1'b1;
+                    end
+                end
+
+                NM_DONE: begin
+                    nm_done_q <= 1'b1;
+                    nm_state  <= NM_IDLE;
+                end
+
+                default: nm_state <= NM_IDLE;
+            endcase
+        end
+    end
 
     // ------------------------------------------------------------------------
     // Buffer Internal Signals
@@ -192,7 +386,7 @@ module pim_top
     ) u_ctrl (
         .clk              (clk),
         .rst_n            (rst_n),
-        .cmd_valid        (effective_cmd_valid),
+        .cmd_valid        (effective_cmd_valid && !is_dram_cmd),
         .cmd_ready        (ctrl_cmd_ready),
         .cmd_op           (effective_cmd_op),
         .cmd_rs1_val      (effective_cmd_rs1),
@@ -268,8 +462,8 @@ module pim_top
             mmio_cmd_rs2   <= 32'b0;
             mmio_result    <= 32'b0;
         end else begin
-            if (ctrl_cmd_done) begin
-                mmio_result    <= ctrl_cmd_rd;
+            if (ctrl_cmd_done || nm_done_q) begin
+                mmio_result    <= nm_done_q ? nm_rd_q : ctrl_cmd_rd;
                 mmio_cmd_valid <= 1'b0;
             end
 

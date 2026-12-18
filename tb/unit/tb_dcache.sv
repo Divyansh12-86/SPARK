@@ -50,7 +50,8 @@ module tb_dcache;
         .mem_wdata (mem_wdata),
         .mem_rdata (mem_rdata),
         .mem_valid (mem_valid),
-        .mem_ready (mem_ready)
+        .mem_ready (mem_ready),
+        .flush_req (1'b0)
     );
 
     initial clk = 0;

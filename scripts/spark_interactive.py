@@ -314,25 +314,25 @@ def run_automated_tests(bridge: SparkBridge):
     # Test 2: Send 'help' command
     print("\n[TEST 2] Sending 'help' command via UART RX...")
     bridge.send_command("help")
-    ok = bridge.wait_for_pattern("Built-in Commands", timeout=3.0)
+    ok = bridge.wait_for_pattern("Built-in Commands", timeout=8.0)
     print(f"  Result: {'PASS' if ok else 'FAIL'}")
 
     # Test 3: Send 'ls' command
     print("\n[TEST 3] Sending 'ls' command via UART RX...")
     bridge.send_command("ls")
-    ok = bridge.wait_for_pattern("pim_bench", timeout=3.0)
+    ok = bridge.wait_for_pattern("pim_bench", timeout=8.0)
     print(f"  Result: {'PASS' if ok else 'FAIL'}")
 
     # Test 4: Send 'uname -a' command
     print("\n[TEST 4] Sending 'uname -a' command via UART RX...")
     bridge.send_command("uname -a")
-    ok = bridge.wait_for_pattern("SPARK-RV32I", timeout=3.0)
+    ok = bridge.wait_for_pattern("SPARK-RV32I", timeout=8.0)
     print(f"  Result: {'PASS' if ok else 'FAIL'}")
 
     # Test 5: Send 'echo Hello_SPARK_from_Python'
     print("\n[TEST 5] Sending 'echo Hello_SPARK_from_Python'...")
     bridge.send_command("echo Hello_SPARK_from_Python")
-    ok = bridge.wait_for_pattern("Hello_SPARK_from_Python", timeout=3.0)
+    ok = bridge.wait_for_pattern("Hello_SPARK_from_Python", timeout=8.0)
     print(f"  Result: {'PASS' if ok else 'FAIL'}")
 
     # Test 6: Inject Mouse coordinates

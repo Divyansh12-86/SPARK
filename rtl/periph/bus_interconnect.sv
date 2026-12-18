@@ -57,7 +57,11 @@ module bus_interconnect (
 
     // Slave 7: RAMDisk Block Storage (0x4000_0000)
     output logic        cs_disk,
-    input  logic [31:0] rdata_disk
+    input  logic [31:0] rdata_disk,
+
+    // Slave 8: Hardware Performance Counters (0x5000_0000)
+    output logic        cs_perf,
+    input  logic [31:0] rdata_perf
 );
 
     // ------------------------------------------------------------------------
@@ -72,6 +76,7 @@ module bus_interconnect (
         cs_pim   = 1'b0;
         cs_vga   = 1'b0;
         cs_disk  = 1'b0;
+        cs_perf  = 1'b0;
 
         if (master_addr[31:28] == 4'h0) begin
             // 0x0000_0000 - 0x0FFF_FFFF: Boot ROM
@@ -88,6 +93,9 @@ module bus_interconnect (
         end else if (master_addr[31:28] == 4'h4) begin
             // 0x4000_0000 - 0x4FFF_FFFF: RAMDisk Block Storage
             cs_disk = master_read_en || master_write_en;
+        end else if (master_addr[31:24] == 8'h50) begin
+            // 0x5000_0000 - 0x50FF_FFFF: Hardware Performance Counters
+            cs_perf = master_read_en || master_write_en;
         end else if (master_addr[31:28] == 4'h8) begin
             // 0x8000_0000 - 0x8FFF_FFFF: Main RAM
             cs_ram = master_read_en || master_write_en;
@@ -108,6 +116,7 @@ module bus_interconnect (
         else if (cs_clint)  master_read_data = rdata_clint;
         else if (cs_pim)    master_read_data = rdata_pim;
         else if (cs_disk)   master_read_data = rdata_disk;
+        else if (cs_perf)   master_read_data = rdata_perf;
         else if (cs_plic)   master_read_data = rdata_plic;
         else if (cs_ram)    master_read_data = rdata_ram;
         else if (cs_vga)    master_read_data = rdata_vga;

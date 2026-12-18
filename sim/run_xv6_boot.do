@@ -1,5 +1,6 @@
 vlib work
-vlog -work work -sv +incdir+../rtl/pkg ../rtl/pkg/riscv_pkg.sv \
+vlog -work work -sv +incdir+../rtl/pkg +incdir+../rtl/bus ../rtl/pkg/riscv_pkg.sv \
+    ../rtl/bus/axi4_pkg.sv \
     ../rtl/core/alu.sv \
     ../rtl/core/reg_file.sv \
     ../rtl/core/imm_gen.sv \
@@ -28,8 +29,12 @@ vlog -work work -sv +incdir+../rtl/pkg ../rtl/pkg/riscv_pkg.sv \
     ../rtl/periph/plic.sv \
     ../rtl/periph/ramdisk.sv \
     ../rtl/periph/vga_ctrl.sv \
+    ../rtl/periph/perf_counters.sv \
     ../rtl/periph/bus_interconnect.sv \
-    ../rtl/mem/main_ram.sv \
+    ../rtl/bus/axi4_xbar.sv \
+    ../rtl/bus/axi4_to_lite.sv \
+    ../rtl/mem_subsys/l2_cache.sv \
+    ../rtl/mem_subsys/dram_ctrl_model.sv \
     ../rtl/pim/pim_buffer.sv \
     ../rtl/pim/pim_simd_alu.sv \
     ../rtl/pim/pim_ctrl.sv \

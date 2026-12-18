@@ -27,7 +27,11 @@ module dcache (
     output logic [31:0] mem_wdata,
     input  logic [31:0] mem_rdata,
     input  logic        mem_valid,
-    input  logic        mem_ready
+    input  logic        mem_ready,
+
+    // Cache Coherence Flush Port (Clean + Invalidate all dirty lines)
+    input  logic        flush_req,
+    output logic        flush_done
 );
 
     localparam int NUM_SETS = 32;
@@ -57,7 +61,10 @@ module dcache (
         WRITEBACK   = 3'b001,
         REFILL      = 3'b010,
         MMIO_WAIT   = 3'b011,
-        FINISH      = 3'b100
+        FINISH      = 3'b100,
+        FLUSH_SCAN  = 3'b101,
+        FLUSH_WB    = 3'b110,
+        FLUSH_DONE  = 3'b111
     } state_t;
 
     state_t state;
@@ -65,6 +72,10 @@ module dcache (
     logic [1:0]  victim_way;
     logic [31:0] mmio_rdata_q;
     logic        mmio_done_q;
+    logic [4:0]  flush_set_q;
+    logic [1:0]  flush_way_q;
+
+    assign flush_done = (state == FLUSH_DONE);
 
     wire cache_hit = (|way_hit) && req_valid && (!is_mmio);
     assign hit     = cache_hit;
@@ -77,8 +88,14 @@ module dcache (
     logic [NUM_WAYS-1:0] tag_wr_en;
     logic [31:0]         raw_cache_word;
 
+    wire [4:0] rd_set = (state == FLUSH_SCAN || state == FLUSH_WB) ? flush_set_q : set_idx;
+
     always_comb begin
-        if (state == WRITEBACK) begin
+        if (state == FLUSH_SCAN) begin
+            data_rd_addr = {flush_set_q, 3'd0};
+        end else if (state == FLUSH_WB) begin
+            data_rd_addr = {flush_set_q, burst_cnt + 3'd1};
+        end else if (state == WRITEBACK) begin
             data_rd_addr = {set_idx, burst_cnt + 3'd1};
         end else if (state == IDLE && req_valid && !is_mmio && !cache_hit) begin
             data_rd_addr = {set_idx, 3'd0};
@@ -121,7 +138,7 @@ module dcache (
                 end
             end
 
-            assign way_tag_rdata[gw]  = way_tag[set_idx];
+            assign way_tag_rdata[gw]  = way_tag[rd_set];
             assign way_data_rdata[gw] = way_data[data_rd_addr];
             assign way_hit[gw]        = valid_bits[{set_idx, gw[1:0]}] && (way_tag_rdata[gw] == tag);
         end
@@ -192,6 +209,8 @@ module dcache (
             victim_way   <= 2'b0;
             mmio_rdata_q <= 32'b0;
             mmio_done_q  <= 1'b0;
+            flush_set_q  <= 5'd0;
+            flush_way_q  <= 2'd0;
             valid_bits   <= '0;
             dirty_bits   <= '0;
             for (int s = 0; s < NUM_SETS; s++) begin
@@ -202,7 +221,11 @@ module dcache (
             case (state)
                 IDLE: begin
                     mem_req <= 1'b0;
-                    if (req_valid) begin
+                    if (flush_req) begin
+                        flush_set_q <= 5'd0;
+                        flush_way_q <= 2'd0;
+                        state       <= FLUSH_SCAN;
+                    end else if (req_valid) begin
                         if (is_mmio) begin
                             mem_req   <= 1'b1;
                             mem_we    <= we;
@@ -284,6 +307,61 @@ module dcache (
                 end
 
                 FINISH: begin
+                    state <= IDLE;
+                end
+
+                FLUSH_SCAN: begin
+                    logic [6:0] fslot;
+                    fslot = {flush_set_q, flush_way_q};
+                    if (valid_bits[fslot] && dirty_bits[fslot]) begin
+                        state      <= FLUSH_WB;
+                        mem_req    <= 1'b1;
+                        mem_we     <= 1'b1;
+                        mem_addr   <= {way_tag_rdata[flush_way_q], flush_set_q, 5'b0};
+                        mem_wdata  <= way_data_rdata[flush_way_q];
+                        burst_cnt  <= 3'b0;
+                    end else begin
+                        valid_bits[fslot] <= 1'b0;
+                        dirty_bits[fslot] <= 1'b0;
+                        if (flush_way_q == 2'd3) begin
+                            flush_way_q <= 2'd0;
+                            if (flush_set_q == 5'd31) state <= FLUSH_DONE;
+                            else flush_set_q <= flush_set_q + 5'd1;
+                        end else begin
+                            flush_way_q <= flush_way_q + 2'd1;
+                        end
+                    end
+                end
+
+                FLUSH_WB: begin
+                    if (mem_ready) begin
+                        if (burst_cnt == 3'd7) begin
+                            logic [6:0] fslot;
+                            fslot = {flush_set_q, flush_way_q};
+                            mem_req           <= 1'b0;
+                            mem_we            <= 1'b0;
+                            valid_bits[fslot] <= 1'b0;
+                            dirty_bits[fslot] <= 1'b0;
+                            if (flush_way_q == 2'd3) begin
+                                flush_way_q <= 2'd0;
+                                if (flush_set_q == 5'd31) state <= FLUSH_DONE;
+                                else begin
+                                    flush_set_q <= flush_set_q + 5'd1;
+                                    state       <= FLUSH_SCAN;
+                                end
+                            end else begin
+                                flush_way_q <= flush_way_q + 2'd1;
+                                state       <= FLUSH_SCAN;
+                            end
+                        end else begin
+                            burst_cnt <= burst_cnt + 3'd1;
+                            mem_addr  <= mem_addr + 32'd4;
+                            mem_wdata <= way_data_rdata[flush_way_q];
+                        end
+                    end
+                end
+
+                FLUSH_DONE: begin
                     state <= IDLE;
                 end
 

@@ -67,8 +67,11 @@ module tb_pim_top;
         .bus_addr     (bus_addr),
         .bus_wdata    (bus_wdata),
         .bus_rdata    (bus_rdata),
-        .pim_busy     (pim_busy),
-        .pim_irq      (pim_irq)
+        .pim_busy      (pim_busy),
+        .pim_irq       (pim_irq),
+        .coh_maint_done(1'b1),
+        .dram_pim_rdata('0),
+        .dram_pim_ready(1'b0)
     );
 
     always #5 clk = ~clk;

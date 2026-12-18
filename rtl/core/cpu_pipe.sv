@@ -21,9 +21,10 @@
 module cpu_pipe
     import riscv_pkg::*;
 #(
-    parameter logic [31:0] RESET_ADDR = 32'h0000_0000,
-    parameter int          MEM_DEPTH  = 1024,
-    parameter              INIT_FILE  = ""
+    parameter logic [31:0] RESET_ADDR       = 32'h0000_0000,
+    parameter int          MEM_DEPTH        = 1024,
+    parameter              INIT_FILE        = "",
+    parameter bit          USE_INTERNAL_MEM = 1
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -57,7 +58,8 @@ module cpu_pipe
     output logic [31:0] dbg_wb_data,
     output logic        dbg_reg_write,
     output logic        dbg_stall,
-    output logic        dbg_flush
+    output logic        dbg_flush,
+    output logic        dbg_instret
 );
 
     // ========================================================================
@@ -221,16 +223,21 @@ module cpu_pipe
 
     logic [31:0] instr_if_rom;
 
-    instr_mem #(
-        .DEPTH     (MEM_DEPTH),
-        .INIT_FILE (INIT_FILE)
-    ) u_instr_mem (
-        .addr  (pc_if),
-        .instr (instr_if_rom)
-    );
-
-    // Mux between internal Boot ROM (0x0000_0000) and Main RAM (0x8000_0000)
-    assign instr_if = (pc_if[31]) ? ext_instr_rdata : instr_if_rom;
+    generate
+        if (USE_INTERNAL_MEM) begin : gen_int_imem
+            instr_mem #(
+                .DEPTH     (MEM_DEPTH),
+                .INIT_FILE (INIT_FILE)
+            ) u_instr_mem (
+                .addr  (pc_if),
+                .instr (instr_if_rom)
+            );
+            assign instr_if = (pc_if[31]) ? ext_instr_rdata : instr_if_rom;
+        end else begin : gen_ext_imem
+            assign instr_if_rom = 32'b0;
+            assign instr_if     = ext_instr_rdata;
+        end
+    endgenerate
 
     if_id_reg u_if_id_reg (
         .clk      (clk),
@@ -509,21 +516,27 @@ module cpu_pipe
     // ========================================================================
     // 4. STAGE 4: MEMORY ACCESS (MEM)
     // ========================================================================
-    data_mem #(
-        .DEPTH(MEM_DEPTH)
-    ) u_data_mem (
-        .clk        (clk),
-        .mem_read   (mem_read_mem),
-        .mem_write  (mem_write_mem),
-        .funct3     (funct3_mem),
-        .addr       (alu_result_mem),
-        .write_data (write_data_mem),
-        .read_data  (mem_read_data_mem)
-    );
+    generate
+        if (USE_INTERNAL_MEM) begin : gen_int_dmem
+            data_mem #(
+                .DEPTH(MEM_DEPTH)
+            ) u_data_mem (
+                .clk        (clk),
+                .mem_read   (mem_read_mem),
+                .mem_write  (mem_write_mem),
+                .funct3     (funct3_mem),
+                .addr       (alu_result_mem),
+                .write_data (write_data_mem),
+                .read_data  (mem_read_data_mem)
+            );
+        end else begin : gen_ext_dmem
+            assign mem_read_data_mem = 32'b0;
+        end
+    endgenerate
 
     // Mux between internal data memory (0x0000_0000 in bare/M-mode) and external MMU/Cache/Bus
     wire sv32_active = satp_internal[31] && (priv_mode_internal != PRIV_M);
-    wire is_ext_mem  = (alu_result_mem[31:28] != 4'h0) || sv32_active;
+    wire is_ext_mem  = (!USE_INTERNAL_MEM) || (alu_result_mem[31:28] != 4'h0) || sv32_active;
     wire [31:0] effective_mem_rdata = is_ext_mem ? ext_mem_rdata : mem_read_data_mem;
 
     mem_wb_reg u_mem_wb_reg (
@@ -558,6 +571,22 @@ module cpu_pipe
         endcase
     end
 
+    // Retired instruction tracker (WB stage valid pulse)
+    logic valid_id_q, valid_ex_q, valid_mem_q, valid_wb_q;
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            valid_id_q  <= 1'b0;
+            valid_ex_q  <= 1'b0;
+            valid_mem_q <= 1'b0;
+            valid_wb_q  <= 1'b0;
+        end else if (!ext_stall) begin
+            valid_id_q  <= flush_if_id ? 1'b0 : (stall_if_id ? valid_id_q : 1'b1);
+            valid_ex_q  <= flush_id_ex ? 1'b0 : valid_id_q;
+            valid_mem_q <= valid_ex_q;
+            valid_wb_q  <= valid_mem_q && !ext_page_fault;
+        end
+    end
+
     // ========================================================================
     // Debug Outputs
     // ========================================================================
@@ -568,5 +597,6 @@ module cpu_pipe
     assign dbg_reg_write  = reg_write_wb;
     assign dbg_stall      = stall_pc;
     assign dbg_flush      = flush_if_id;
+    assign dbg_instret    = valid_wb_q && !ext_stall;
 
 endmodule

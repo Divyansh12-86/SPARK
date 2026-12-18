@@ -19,7 +19,7 @@ SDL_LDFLAGS = $(shell sdl2-config --libs 2>/dev/null)
 VFLAGS = --cc --exe --timing -Wall \
          -Wno-DECLFILENAME -Wno-UNUSEDPARAM -Wno-MULTITOP -Wno-WIDTHEXPAND \
          -Wno-PINCONNECTEMPTY -Wno-UNUSEDSIGNAL \
-         -I$(RTL_DIR)/pkg \
+         -I$(RTL_DIR)/pkg -I$(RTL_DIR)/bus \
          -CFLAGS "-std=c++17 -O3 $(SDL_CFLAGS)" \
          -LDFLAGS "$(SDL_LDFLAGS)" \
          --Mdir $(OBJ_DIR) \
@@ -27,6 +27,7 @@ VFLAGS = --cc --exe --timing -Wall \
 
 # RTL sources
 SRCS = $(RTL_DIR)/pkg/riscv_pkg.sv \
+       $(RTL_DIR)/bus/axi4_pkg.sv \
        $(RTL_DIR)/core/alu.sv \
        $(RTL_DIR)/core/reg_file.sv \
        $(RTL_DIR)/core/imm_gen.sv \
@@ -55,8 +56,12 @@ SRCS = $(RTL_DIR)/pkg/riscv_pkg.sv \
        $(RTL_DIR)/periph/plic.sv \
        $(RTL_DIR)/periph/ramdisk.sv \
        $(RTL_DIR)/periph/vga_ctrl.sv \
+       $(RTL_DIR)/periph/perf_counters.sv \
        $(RTL_DIR)/periph/bus_interconnect.sv \
-       $(RTL_DIR)/mem/main_ram.sv \
+       $(RTL_DIR)/bus/axi4_xbar.sv \
+       $(RTL_DIR)/bus/axi4_to_lite.sv \
+       $(RTL_DIR)/mem_subsys/l2_cache.sv \
+       $(RTL_DIR)/mem_subsys/dram_ctrl_model.sv \
        $(RTL_DIR)/pim/pim_buffer.sv \
        $(RTL_DIR)/pim/pim_simd_alu.sv \
        $(RTL_DIR)/pim/pim_ctrl.sv \

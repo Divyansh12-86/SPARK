@@ -54,6 +54,7 @@ module spark_soc_top #(
 );
 
     import riscv_pkg::*;
+    import axi4_pkg::*;
 
     // ========================================================================
     // Internal Bus & Memory Wires
@@ -65,27 +66,29 @@ module spark_soc_top #(
     logic [31:0] cpu_mem_rdata;
 
     // Peripheral Chip Selects
-    /* verilator lint_off UNUSEDSIGNAL */
     logic cs_rom;
-    /* verilator lint_on UNUSEDSIGNAL */
     logic cs_uart;
     logic cs_clint;
     logic cs_plic;
+    /* verilator lint_off UNUSEDSIGNAL */
     logic cs_ram;
+    /* verilator lint_on UNUSEDSIGNAL */
     logic cs_pim;
     logic cs_vga;
     logic cs_disk;
+    logic cs_perf;
 
     // Peripheral Read Data
     logic [31:0] rdata_rom;
     logic [31:0] rdata_uart;
     logic [31:0] rdata_clint;
     logic [31:0] rdata_plic;
-    logic [31:0] rdata_ram;
     logic [31:0] rdata_pim;
     logic [31:0] rdata_vga;
     logic [31:0] rdata_disk;
-    logic [31:0] ram_instr_rdata;
+    logic [31:0] rdata_perf;
+    logic [31:0] bootrom_if_instr;
+    logic [31:0] bus_master_addr;
 
     // Interrupts
     logic timer_irq;
@@ -128,14 +131,16 @@ module spark_soc_top #(
     logic [31:0] ext_pim_wb_data;
     logic [31:0] ext_instr_rdata;
     logic        pim_illegal_ex;
+    logic        dbg_instret;
 
     // ========================================================================
-    // 1. Processor Core (5-Stage Pipelined RV32I)
+    // 1. Processor Core (5-Stage Pipelined RV32I, USE_INTERNAL_MEM = 0)
     // ========================================================================
     cpu_pipe #(
-        .RESET_ADDR(RESET_ADDR),
-        .MEM_DEPTH(MEM_DEPTH),
-        .INIT_FILE(INIT_FILE)
+        .RESET_ADDR      (RESET_ADDR),
+        .MEM_DEPTH       (MEM_DEPTH),
+        .INIT_FILE       (INIT_FILE),
+        .USE_INTERNAL_MEM(1'b0)
     ) u_cpu (
         .clk                  (clk),
         .rst_n                (rst_n),
@@ -159,8 +164,19 @@ module spark_soc_top #(
         .dbg_wb_data          (dbg_wb_data),
         .dbg_reg_write        (dbg_reg_write),
         .dbg_stall            (dbg_stall),
-        .dbg_flush            (dbg_flush)
+        .dbg_flush            (dbg_flush),
+        .dbg_instret          (dbg_instret)
     );
+
+    // Boot ROM (0x0000_0000) for IF and MMIO bus reads
+    instr_mem #(
+        .DEPTH     (MEM_DEPTH),
+        .INIT_FILE (INIT_FILE)
+    ) u_bootrom (
+        .addr  (cs_rom ? bus_master_addr : dbg_pc),
+        .instr (bootrom_if_instr)
+    );
+    assign rdata_rom = bootrom_if_instr;
 
     // Memory stage connections
     assign cpu_mem_addr  = u_cpu.alu_result_mem;
@@ -334,16 +350,15 @@ module spark_soc_top #(
     wire [31:0] eff_data_paddr = sv32_active ? data_paddr_q : cpu_mem_addr;
     wire [31:0] eff_if_paddr   = sv32_active ? {if_xlated_ppn_q, dbg_pc[11:0]} : dbg_pc;
 
-    // L1 Instruction Cache (refills via main_ram Port B)
+    // L1 Instruction Cache (refills via AXI4 M0 -> L2 -> Banked DRAM)
     logic        icache_req_valid;
     logic [31:0] icache_rdata;
-    /* verilator lint_off UNUSEDSIGNAL */
     logic        icache_hit;
-    /* verilator lint_on UNUSEDSIGNAL */
     logic        icache_stall;
     logic        icache_mem_req;
     logic [31:0] icache_mem_addr;
-    logic        icache_bus_valid_q;
+    logic        icache_ack_q;
+    logic [31:0] m0_rdata_q;
 
     assign icache_req_valid = if_req_active && (!sv32_active || (if_xlated_valid_q && if_xlated_vpn_q == dbg_pc[31:12])) &&
                               !ext_page_fault && !u_cpu.trap_redirect;
@@ -358,53 +373,49 @@ module spark_soc_top #(
         .stall     (icache_stall),
         .mem_req   (icache_mem_req),
         .mem_addr  (icache_mem_addr),
-        .mem_rdata (ram_instr_rdata),
-        .mem_valid (icache_bus_valid_q)
+        .mem_rdata (m0_rdata_q),
+        .mem_valid (icache_ack_q)
     );
 
-    always_ff @(posedge clk) begin
-        if (!rst_n) icache_bus_valid_q <= 1'b0;
-        else        icache_bus_valid_q <= icache_mem_req && !icache_bus_valid_q;
-    end
+    assign ext_instr_rdata = dbg_pc[31] ? icache_rdata : bootrom_if_instr;
 
-    assign ext_instr_rdata = icache_rdata;
-
-    // L1 Data Cache (refills/MMIO via bus_interconnect; also serves coherent MMU page walks)
+    // L1 Data Cache (refills/MMIO via AXI4 M0; also serves coherent MMU page walks)
     logic        dcache_req_valid;
     logic [31:0] dcache_rdata;
-    /* verilator lint_off UNUSEDSIGNAL */
     logic        dcache_hit;
-    /* verilator lint_on UNUSEDSIGNAL */
     logic        dcache_stall;
     logic        dcache_mem_req;
     logic        dcache_mem_we;
     logic [31:0] dcache_mem_addr;
     logic [31:0] dcache_mem_wdata;
-    logic [31:0] bus_rdata_mux;
-    logic        dcache_bus_valid_q;
+    logic        dcache_ack_q;
+    logic        dcache_flush_req;
+    logic        dcache_flush_done;
 
     wire dcache_for_walk = mmu_walk_req;
     assign dcache_req_valid = dcache_for_walk ||
                               (data_req_active && (!sv32_active || data_xlated_q) && !ext_page_fault && !icache_stall && !pim_stall);
 
     dcache u_dcache (
-        .clk       (clk),
-        .rst_n     (rst_n),
-        .req_valid (dcache_req_valid),
-        .we        (dcache_for_walk ? 1'b0 : cpu_mem_write),
-        .funct3    (dcache_for_walk ? 3'b010 : u_cpu.funct3_mem),
-        .addr      (dcache_for_walk ? mmu_walk_paddr : eff_data_paddr),
-        .wdata     (cpu_mem_wdata),
-        .rdata     (dcache_rdata),
-        .hit       (dcache_hit),
-        .stall     (dcache_stall),
-        .mem_req   (dcache_mem_req),
-        .mem_we    (dcache_mem_we),
-        .mem_addr  (dcache_mem_addr),
-        .mem_wdata (dcache_mem_wdata),
-        .mem_rdata (bus_rdata_mux),
-        .mem_valid (dcache_bus_valid_q),
-        .mem_ready (dcache_bus_valid_q)
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .req_valid  (dcache_req_valid),
+        .we         (dcache_for_walk ? 1'b0 : cpu_mem_write),
+        .funct3     (dcache_for_walk ? 3'b010 : u_cpu.funct3_mem),
+        .addr       (dcache_for_walk ? mmu_walk_paddr : eff_data_paddr),
+        .wdata      (cpu_mem_wdata),
+        .rdata      (dcache_rdata),
+        .hit        (dcache_hit),
+        .stall      (dcache_stall),
+        .mem_req    (dcache_mem_req),
+        .mem_we     (dcache_mem_we),
+        .mem_addr   (dcache_mem_addr),
+        .mem_wdata  (dcache_mem_wdata),
+        .mem_rdata  (m0_rdata_q),
+        .mem_valid  (dcache_ack_q),
+        .mem_ready  (dcache_ack_q),
+        .flush_req  (dcache_flush_req),
+        .flush_done (dcache_flush_done)
     );
 
     assign cpu_mem_rdata = dcache_rdata;
@@ -412,23 +423,241 @@ module spark_soc_top #(
     // Unified External Pipeline Stall
     assign ext_stall = (mmu_stall || icache_stall || dcache_stall || pim_stall) && !ext_page_fault;
 
+    assign mmu_walk_ready = mmu_walk_req && !dcache_stall;
+    assign mmu_walk_rdata = dcache_rdata;
+
     // ========================================================================
-    // 4. Bus Interconnect (Driven by L1 DCache, including coherent MMU walks)
+    // 4. AXI4 Crossbar, L2 Cache, Banked DRAM & Coherence FSM
     // ========================================================================
-    wire [31:0] bus_master_addr  = dcache_mem_addr;
-    wire        bus_master_read  = dcache_mem_req && !dcache_mem_we;
-    wire        bus_master_write = dcache_mem_req &&  dcache_mem_we && !dcache_bus_valid_q;
-    wire [31:0] bus_master_wdata = dcache_mem_wdata;
+    localparam int AXI_MASTERS = 3;
+    localparam int AXI_SLAVES  = 2;
+
+    logic     [AXI_MASTERS-1:0] xbar_m_awvalid, xbar_m_awready;
+    axi4_aw_t [AXI_MASTERS-1:0] xbar_m_aw;
+    logic     [AXI_MASTERS-1:0] xbar_m_wvalid,  xbar_m_wready;
+    axi4_w_t  [AXI_MASTERS-1:0] xbar_m_w;
+    logic     [AXI_MASTERS-1:0] xbar_m_bvalid,  xbar_m_bready;
+    axi4_b_t  [AXI_MASTERS-1:0] xbar_m_b;
+    logic     [AXI_MASTERS-1:0] xbar_m_arvalid, xbar_m_arready;
+    axi4_ar_t [AXI_MASTERS-1:0] xbar_m_ar;
+    logic     [AXI_MASTERS-1:0] xbar_m_rvalid,  xbar_m_rready;
+    axi4_r_t  [AXI_MASTERS-1:0] xbar_m_r;
+
+    logic     [AXI_SLAVES-1:0]  xbar_s_awvalid, xbar_s_awready;
+    axi4_aw_t [AXI_SLAVES-1:0]  xbar_s_aw;
+    logic     [AXI_SLAVES-1:0]  xbar_s_wvalid,  xbar_s_wready;
+    axi4_w_t  [AXI_SLAVES-1:0]  xbar_s_w;
+    logic     [AXI_SLAVES-1:0]  xbar_s_bvalid,  xbar_s_bready;
+    axi4_b_t  [AXI_SLAVES-1:0]  xbar_s_b;
+    logic     [AXI_SLAVES-1:0]  xbar_s_arvalid, xbar_s_arready;
+    axi4_ar_t [AXI_SLAVES-1:0]  xbar_s_ar;
+    logic     [AXI_SLAVES-1:0]  xbar_s_rvalid,  xbar_s_rready;
+    axi4_r_t  [AXI_SLAVES-1:0]  xbar_s_r;
+
+    // L1 (DCache/ICache) -> AXI4 M0 Adapter
+    typedef enum logic [2:0] {
+        M0_IDLE    = 3'd0,
+        M0_WR_AW_W = 3'd1,
+        M0_WR_B    = 3'd2,
+        M0_RD_AR   = 3'd3,
+        M0_RD_R    = 3'd4
+    } m0_state_t;
+
+    m0_state_t   m0_state;
+    logic        m0_owner_dc_q;
+    logic [31:0] m0_addr_q;
+    logic [31:0] m0_wdata_q;
+    logic        m0_aw_done_q, m0_w_done_q;
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            dcache_bus_valid_q <= 1'b0;
+            m0_state      <= M0_IDLE;
+            m0_owner_dc_q <= 1'b1;
+            m0_addr_q     <= 32'b0;
+            m0_wdata_q    <= 32'b0;
+            m0_aw_done_q  <= 1'b0;
+            m0_w_done_q   <= 1'b0;
+            dcache_ack_q  <= 1'b0;
+            icache_ack_q  <= 1'b0;
+            m0_rdata_q    <= 32'b0;
         end else begin
-            dcache_bus_valid_q <= dcache_mem_req && !dcache_bus_valid_q;
+            dcache_ack_q <= 1'b0;
+            icache_ack_q <= 1'b0;
+            case (m0_state)
+                M0_IDLE: begin
+                    m0_aw_done_q <= 1'b0;
+                    m0_w_done_q  <= 1'b0;
+                    if (dcache_mem_req && !dcache_ack_q) begin
+                        m0_owner_dc_q <= 1'b1;
+                        m0_addr_q     <= dcache_mem_addr;
+                        m0_wdata_q    <= dcache_mem_wdata;
+                        m0_state      <= dcache_mem_we ? M0_WR_AW_W : M0_RD_AR;
+                    end else if (icache_mem_req && !icache_ack_q) begin
+                        m0_owner_dc_q <= 1'b0;
+                        m0_addr_q     <= icache_mem_addr;
+                        m0_state      <= M0_RD_AR;
+                    end
+                end
+
+                M0_WR_AW_W: begin
+                    if (xbar_m_awvalid[0] && xbar_m_awready[0]) m0_aw_done_q <= 1'b1;
+                    if (xbar_m_wvalid[0]  && xbar_m_wready[0])  m0_w_done_q  <= 1'b1;
+                    if ((m0_aw_done_q || (xbar_m_awvalid[0] && xbar_m_awready[0])) &&
+                        (m0_w_done_q  || (xbar_m_wvalid[0]  && xbar_m_wready[0]))) begin
+                        m0_state <= M0_WR_B;
+                    end
+                end
+
+                M0_WR_B: begin
+                    if (xbar_m_bvalid[0]) begin
+                        dcache_ack_q <= 1'b1;
+                        m0_state     <= M0_IDLE;
+                    end
+                end
+
+                M0_RD_AR: begin
+                    if (xbar_m_arvalid[0] && xbar_m_arready[0]) begin
+                        m0_state <= M0_RD_R;
+                    end
+                end
+
+                M0_RD_R: begin
+                    if (xbar_m_rvalid[0]) begin
+                        m0_rdata_q <= xbar_m_r[0].data;
+                        if (m0_owner_dc_q) dcache_ack_q <= 1'b1;
+                        else               icache_ack_q <= 1'b1;
+                        m0_state <= M0_IDLE;
+                    end
+                end
+
+                default: m0_state <= M0_IDLE;
+            endcase
         end
     end
-    assign mmu_walk_ready = mmu_walk_req && !dcache_stall;
-    assign mmu_walk_rdata = dcache_rdata;
+
+    assign xbar_m_awvalid[0] = (m0_state == M0_WR_AW_W) && !m0_aw_done_q;
+    assign xbar_m_aw[0]      = '{id:4'd0, addr:m0_addr_q, len:8'd0, size:AXI_SIZE_4B, burst:AXI_BURST_INCR};
+    assign xbar_m_wvalid[0]  = (m0_state == M0_WR_AW_W) && !m0_w_done_q;
+    assign xbar_m_w[0]       = '{data:m0_wdata_q, strb:4'hF, last:1'b1};
+    assign xbar_m_bready[0]  = (m0_state == M0_WR_B);
+    assign xbar_m_arvalid[0] = (m0_state == M0_RD_AR);
+    assign xbar_m_ar[0]      = '{id:4'd0, addr:m0_addr_q, len:8'd0, size:AXI_SIZE_4B, burst:AXI_BURST_INCR};
+    assign xbar_m_rready[0]  = (m0_state == M0_RD_R);
+
+    // M1 & M2 tied off (PIM uses direct 256-bit near-memory DRAM port)
+    assign xbar_m_awvalid[2:1] = 2'b00;
+    assign xbar_m_wvalid[2:1]  = 2'b00;
+    assign xbar_m_bready[2:1]  = 2'b11;
+    assign xbar_m_arvalid[2:1] = 2'b00;
+    assign xbar_m_rready[2:1]  = 2'b11;
+    assign xbar_m_aw[1]        = '0;
+    assign xbar_m_aw[2]        = '0;
+    assign xbar_m_w[1]         = '0;
+    assign xbar_m_w[2]         = '0;
+    assign xbar_m_ar[1]        = '0;
+    assign xbar_m_ar[2]        = '0;
+
+    axi4_xbar #(
+        .NUM_MASTERS(AXI_MASTERS),
+        .NUM_SLAVES (AXI_SLAVES)
+    ) u_xbar (
+        .clk(clk), .rst_n(rst_n),
+        .m_awvalid(xbar_m_awvalid), .m_awready(xbar_m_awready), .m_aw(xbar_m_aw),
+        .m_wvalid(xbar_m_wvalid),   .m_wready(xbar_m_wready),   .m_w(xbar_m_w),
+        .m_bvalid(xbar_m_bvalid),   .m_bready(xbar_m_bready),   .m_b(xbar_m_b),
+        .m_arvalid(xbar_m_arvalid), .m_arready(xbar_m_arready), .m_ar(xbar_m_ar),
+        .m_rvalid(xbar_m_rvalid),   .m_rready(xbar_m_rready),   .m_r(xbar_m_r),
+        .s_awvalid(xbar_s_awvalid), .s_awready(xbar_s_awready), .s_aw(xbar_s_aw),
+        .s_wvalid(xbar_s_wvalid),   .s_wready(xbar_s_wready),   .s_w(xbar_s_w),
+        .s_bvalid(xbar_s_bvalid),   .s_bready(xbar_s_bready),   .s_b(xbar_s_b),
+        .s_arvalid(xbar_s_arvalid), .s_arready(xbar_s_arready), .s_ar(xbar_s_ar),
+        .s_rvalid(xbar_s_rvalid),   .s_rready(xbar_s_rready),   .s_r(xbar_s_r)
+    );
+
+    // L2 <-> DRAM AXI4 Wires
+    logic     l2_dram_awvalid, l2_dram_awready, l2_dram_wvalid, l2_dram_wready, l2_dram_bvalid, l2_dram_bready;
+    axi4_aw_t l2_dram_aw;
+    axi4_w_t  l2_dram_w;
+    axi4_b_t  l2_dram_b;
+    logic     l2_dram_arvalid, l2_dram_arready, l2_dram_rvalid, l2_dram_rready;
+    axi4_ar_t l2_dram_ar;
+    axi4_r_t  l2_dram_r;
+
+    // Coherence Maintenance FSM (L1D flush -> L2 CLEAN_INV)
+    logic        pim_coh_req, pim_coh_done_q;
+    logic [31:0] pim_coh_base, pim_coh_len;
+    logic        l2_maint_req, l2_maint_done;
+    logic [1:0]  coh_phase_q;
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            coh_phase_q    <= 2'd0;
+            pim_coh_done_q <= 1'b0;
+        end else begin
+            pim_coh_done_q <= 1'b0;
+            case (coh_phase_q)
+                2'd0: if (pim_coh_req && !pim_coh_done_q) coh_phase_q <= 2'd1;
+                2'd1: if (dcache_flush_done) coh_phase_q <= 2'd2;
+                2'd2: if (l2_maint_done) begin
+                    pim_coh_done_q <= 1'b1;
+                    coh_phase_q    <= 2'd0;
+                end
+                default: coh_phase_q <= 2'd0;
+            endcase
+        end
+    end
+
+    assign dcache_flush_req = (coh_phase_q == 2'd1);
+    assign l2_maint_req     = (coh_phase_q == 2'd2);
+
+    // Hardware Counters Wires
+    logic [31:0] l2_hit_cnt, l2_miss_cnt, l2_wb_cnt;
+    logic [31:0] dram_row_hit_cnt, dram_row_miss_cnt, dram_row_conflict_cnt, dram_refresh_cnt, dram_axi_beats_cnt;
+    logic        dram_pim_req, dram_pim_we, dram_pim_ready;
+    logic [31:0] dram_pim_addr;
+    logic [7:0][31:0] dram_pim_wdata, dram_pim_rdata;
+    logic        pim_active;
+
+    l2_cache #(
+        .NUM_SETS(256),
+        .NUM_WAYS(4)
+    ) u_l2 (
+        .clk(clk), .rst_n(rst_n),
+        .s_awvalid(xbar_s_awvalid[0]), .s_awready(xbar_s_awready[0]), .s_aw(xbar_s_aw[0]),
+        .s_wvalid(xbar_s_wvalid[0]),   .s_wready(xbar_s_wready[0]),   .s_w(xbar_s_w[0]),
+        .s_bvalid(xbar_s_bvalid[0]),   .s_bready(xbar_s_bready[0]),   .s_b(xbar_s_b[0]),
+        .s_arvalid(xbar_s_arvalid[0]), .s_arready(xbar_s_arready[0]), .s_ar(xbar_s_ar[0]),
+        .s_rvalid(xbar_s_rvalid[0]),   .s_rready(xbar_s_rready[0]),   .s_r(xbar_s_r[0]),
+        .m_awvalid(l2_dram_awvalid),   .m_awready(l2_dram_awready),   .m_aw(l2_dram_aw),
+        .m_wvalid(l2_dram_wvalid),     .m_wready(l2_dram_wready),     .m_w(l2_dram_w),
+        .m_bvalid(l2_dram_bvalid),     .m_bready(l2_dram_bready),     .m_b(l2_dram_b),
+        .m_arvalid(l2_dram_arvalid),   .m_arready(l2_dram_arready),   .m_ar(l2_dram_ar),
+        .m_rvalid(l2_dram_rvalid),     .m_rready(l2_dram_rready),     .m_r(l2_dram_r),
+        .maint_req(l2_maint_req), .maint_op(2'd3),
+        .maint_base(pim_coh_base), .maint_len(pim_coh_len), .maint_done(l2_maint_done),
+        .l2_hit_cnt(l2_hit_cnt), .l2_miss_cnt(l2_miss_cnt), .l2_wb_cnt(l2_wb_cnt)
+    );
+
+    // S1 -> AXI4-to-Lite Bridge -> MMIO Peripherals
+    logic        bus_master_read;
+    logic        bus_master_write;
+    logic [31:0] bus_master_wdata;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [3:0]  bus_master_wstrb;
+    /* verilator lint_on UNUSEDSIGNAL */
+    logic [31:0] bus_rdata_mux;
+
+    axi4_to_lite u_axi2lite (
+        .clk(clk), .rst_n(rst_n),
+        .s_awvalid(xbar_s_awvalid[1]), .s_awready(xbar_s_awready[1]), .s_aw(xbar_s_aw[1]),
+        .s_wvalid(xbar_s_wvalid[1]),   .s_wready(xbar_s_wready[1]),   .s_w(xbar_s_w[1]),
+        .s_bvalid(xbar_s_bvalid[1]),   .s_bready(xbar_s_bready[1]),   .s_b(xbar_s_b[1]),
+        .s_arvalid(xbar_s_arvalid[1]), .s_arready(xbar_s_arready[1]), .s_ar(xbar_s_ar[1]),
+        .s_rvalid(xbar_s_rvalid[1]),   .s_rready(xbar_s_rready[1]),   .s_r(xbar_s_r[1]),
+        .bus_addr(bus_master_addr), .bus_read_en(bus_master_read),
+        .bus_write_en(bus_master_write), .bus_wdata(bus_master_wdata),
+        .bus_wstrb(bus_master_wstrb), .bus_rdata(bus_rdata_mux)
+    );
 
     bus_interconnect u_bus (
         .master_addr       (bus_master_addr),
@@ -450,7 +679,7 @@ module spark_soc_top #(
         .rdata_plic        (rdata_plic),
 
         .cs_ram            (cs_ram),
-        .rdata_ram         (rdata_ram),
+        .rdata_ram         (32'b0),
 
         .cs_pim            (cs_pim),
         .rdata_pim         (rdata_pim),
@@ -459,7 +688,10 @@ module spark_soc_top #(
         .rdata_vga         (rdata_vga),
 
         .cs_disk           (cs_disk),
-        .rdata_disk        (rdata_disk)
+        .rdata_disk        (rdata_disk),
+
+        .cs_perf           (cs_perf),
+        .rdata_perf        (rdata_perf)
     );
 
     // ========================================================================
@@ -483,8 +715,19 @@ module spark_soc_top #(
         .bus_addr     (bus_master_addr),
         .bus_wdata    (bus_master_wdata),
         .bus_rdata    (rdata_pim),
-        .pim_busy     (pim_busy),
-        .pim_irq      (pim_irq)
+        .pim_busy       (pim_busy),
+        .pim_irq        (pim_irq),
+        .coh_maint_req  (pim_coh_req),
+        .coh_maint_base (pim_coh_base),
+        .coh_maint_len  (pim_coh_len),
+        .coh_maint_done (pim_coh_done_q),
+        .dram_pim_req   (dram_pim_req),
+        .dram_pim_we    (dram_pim_we),
+        .dram_pim_addr  (dram_pim_addr),
+        .dram_pim_wdata (dram_pim_wdata),
+        .dram_pim_rdata (dram_pim_rdata),
+        .dram_pim_ready (dram_pim_ready),
+        .pim_active     (pim_active)
     );
 
     // ========================================================================
@@ -580,25 +823,46 @@ module spark_soc_top #(
     );
 
     // ========================================================================
-    // 10. Main System RAM (0x8000_0000 - 0x87FF_FFFF)
+    // 10. Cycle-Accurate Banked DRAM Controller (0x8000_0000 - 0x8FFF_FFFF)
     // ========================================================================
-    // Note: MMIO/cacheable accesses through dcache use full-word (3'b010) on refill/writeback;
-    // dcache handles SB/SH/SW byte-lane merging internally.
-    main_ram #(
-        .DEPTH    (RAM_DEPTH),
-        .INIT_FILE(RAM_INIT_FILE)
-    ) u_ram (
-        .clk        (clk),
-        .rst_n      (rst_n),
-        .bus_cs     (cs_ram),
-        .bus_re     (bus_master_read),
-        .bus_we     (bus_master_write),
-        .bus_funct3 (3'b010),
-        .bus_addr   (bus_master_addr),
-        .bus_wdata  (bus_master_wdata),
-        .bus_rdata  (rdata_ram),
-        .instr_addr (icache_mem_addr),
-        .instr_rdata(ram_instr_rdata)
+    dram_ctrl_model #(
+        .DEPTH         (RAM_DEPTH),
+        .INIT_FILE     (RAM_INIT_FILE),
+        .T_CAS         (10),
+        .T_RCD         (10),
+        .T_RP          (10),
+        .ENABLE_REFRESH(1'b1),
+        .T_REFI        (780),
+        .T_RFC         (12)
+    ) u_dram (
+        .clk                   (clk),
+        .rst_n                 (rst_n),
+        .s_awvalid             (l2_dram_awvalid),
+        .s_awready             (l2_dram_awready),
+        .s_aw                  (l2_dram_aw),
+        .s_wvalid              (l2_dram_wvalid),
+        .s_wready              (l2_dram_wready),
+        .s_w                   (l2_dram_w),
+        .s_bvalid              (l2_dram_bvalid),
+        .s_bready              (l2_dram_bready),
+        .s_b                   (l2_dram_b),
+        .s_arvalid             (l2_dram_arvalid),
+        .s_arready             (l2_dram_arready),
+        .s_ar                  (l2_dram_ar),
+        .s_rvalid              (l2_dram_rvalid),
+        .s_rready              (l2_dram_rready),
+        .s_r                   (l2_dram_r),
+        .pim_req               (dram_pim_req),
+        .pim_we                (dram_pim_we),
+        .pim_addr              (dram_pim_addr),
+        .pim_wdata             (dram_pim_wdata),
+        .pim_rdata             (dram_pim_rdata),
+        .pim_ready             (dram_pim_ready),
+        .dram_row_hit_cnt      (dram_row_hit_cnt),
+        .dram_row_miss_cnt     (dram_row_miss_cnt),
+        .dram_row_conflict_cnt (dram_row_conflict_cnt),
+        .dram_refresh_cnt      (dram_refresh_cnt),
+        .dram_axi_beats_cnt    (dram_axi_beats_cnt)
     );
 
     // ========================================================================
@@ -619,6 +883,47 @@ module spark_soc_top #(
         .read_data (rdata_disk)
     );
 
-    assign rdata_rom = 32'b0;
+    // ========================================================================
+    // 12. Hardware Performance Counters (0x5000_0000)
+    // ========================================================================
+    logic icache_stall_q, dcache_stall_q;
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            icache_stall_q <= 1'b0;
+            dcache_stall_q <= 1'b0;
+        end else begin
+            icache_stall_q <= icache_stall;
+            dcache_stall_q <= dcache_stall;
+        end
+    end
+
+    wire evt_l1i_hit  = !ext_stall && icache_req_valid && icache_hit;
+    wire evt_l1i_miss = icache_stall && !icache_stall_q && icache_req_valid;
+    wire evt_l1d_hit  = !ext_stall && dcache_req_valid && !dcache_for_walk && (eff_data_paddr[31:28] == 4'h8) && dcache_hit;
+    wire evt_l1d_miss = dcache_stall && !dcache_stall_q && dcache_req_valid && !dcache_for_walk && (eff_data_paddr[31:28] == 4'h8);
+
+    perf_counters u_perf (
+        .clk                   (clk),
+        .rst_n                 (rst_n),
+        .cs                    (cs_perf),
+        .read_en               (bus_master_read),
+        .write_en              (bus_master_write),
+        .addr                  (bus_master_addr[15:0]),
+        .write_data            (bus_master_wdata),
+        .read_data             (rdata_perf),
+        .evt_instret           (dbg_instret),
+        .evt_l1i_hit           (evt_l1i_hit),
+        .evt_l1i_miss          (evt_l1i_miss),
+        .evt_l1d_hit           (evt_l1d_hit),
+        .evt_l1d_miss          (evt_l1d_miss),
+        .evt_pim_active        (pim_active),
+        .l2_hit_cnt            (l2_hit_cnt),
+        .l2_miss_cnt           (l2_miss_cnt),
+        .l2_wb_cnt             (l2_wb_cnt),
+        .dram_row_hit_cnt      (dram_row_hit_cnt),
+        .dram_row_miss_cnt     (dram_row_miss_cnt),
+        .dram_row_conflict_cnt (dram_row_conflict_cnt),
+        .dram_axi_beats_cnt    (dram_axi_beats_cnt)
+    );
 
 endmodule
