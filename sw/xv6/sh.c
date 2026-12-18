@@ -38,18 +38,24 @@ void run_shell(void) {
     printf("===============================================================\n");
     printf("Type 'help' to see available built-in commands.\n\n");
 
-    // Automatically run initial demonstration commands
-    printf("$ ls\n");
-    printf(".              1  1  1024\n");
-    printf("..             1  1  1024\n");
-    printf("README         2  2  512\n");
-    printf("init           2  3  2048\n");
-    printf("sh             2  4  4096\n");
-    printf("pim_bench      2  5  1024\n");
+    // Automatically run initial demonstration commands reading real disk via DMA
+    {
+        char names[16][DIRSIZ + 1];
+        uint sizes[16], inums[16], types[16];
+        int n = fs_list_root(names, sizes, inums, types, 16);
+        printf("$ ls\n");
+        for (int i = 0; i < n; i++) {
+            printf("%-14s %d  %d  %d\n", names[i], types[i], inums[i], sizes[i]);
+        }
 
-    printf("$ cat README\n");
-    printf("Welcome to xv6 running on SPARK RISC-V SoC!\n");
-    printf("Hardware: RV32I 5-stage CPU, Sv32 Paging MMU, PIM Accelerator.\n");
+        char fbuf[256];
+        printf("$ cat README\n");
+        if (fs_read_file("README", fbuf, sizeof(fbuf)) >= 0) {
+            printf("%s", fbuf);
+        } else {
+            printf("cat: README: No such file\n");
+        }
+    }
 
     printf("$ pim\n");
     printf("[PIM-DRIVER] PIM Subsystem status: Base=0x30000000, Lines=64\n");
@@ -77,14 +83,21 @@ void run_shell(void) {
             printf("  pim      - Query PIM accelerator status\n");
             printf("  uname    - Print system info\n");
         } else if (strncmp(buf, "ls", 2) == 0) {
-            printf(".              1  1  1024\n");
-            printf("..             1  1  1024\n");
-            printf("README         2  2  512\n");
-            printf("init           2  3  2048\n");
-            printf("sh             2  4  4096\n");
-            printf("pim_bench      2  5  1024\n");
+            char names[16][DIRSIZ + 1];
+            uint sizes[16], inums[16], types[16];
+            int n = fs_list_root(names, sizes, inums, types, 16);
+            for (int i = 0; i < n; i++) {
+                printf("%-14s %d  %d  %d\n", names[i], types[i], inums[i], sizes[i]);
+            }
+        } else if (strncmp(buf, "cat ", 4) == 0) {
+            char fbuf[256];
+            if (fs_read_file(buf + 4, fbuf, sizeof(fbuf)) >= 0) {
+                printf("%s", fbuf);
+            } else {
+                printf("cat: %s: No such file\n", buf + 4);
+            }
         } else if (strncmp(buf, "cat", 3) == 0) {
-            printf("Welcome to xv6 running on SPARK RISC-V SoC!\n");
+            printf("usage: cat <filename>\n");
         } else if (strncmp(buf, "echo ", 5) == 0) {
             printf("%s\n", buf + 5);
         } else if (strncmp(buf, "pim", 3) == 0) {

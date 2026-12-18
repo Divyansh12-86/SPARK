@@ -77,7 +77,7 @@ module dcache (
 
     assign flush_done = (state == FLUSH_DONE);
 
-    wire cache_hit = (|way_hit) && req_valid && (!is_mmio);
+    wire cache_hit = (state == IDLE) && (|way_hit) && req_valid && (!is_mmio);
     assign hit     = cache_hit;
 
     // Single shared read address & write control across per-way arrays

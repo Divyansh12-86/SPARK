@@ -77,6 +77,8 @@ module spark_soc_top #(
     logic cs_vga;
     logic cs_disk;
     logic cs_perf;
+    logic cs_blk_dma;
+    logic cs_gpu;
 
     // Peripheral Read Data
     logic [31:0] rdata_rom;
@@ -87,6 +89,8 @@ module spark_soc_top #(
     logic [31:0] rdata_vga;
     logic [31:0] rdata_disk;
     logic [31:0] rdata_perf;
+    logic [31:0] rdata_blk_dma;
+    logic [31:0] rdata_gpu;
     logic [31:0] bootrom_if_instr;
     logic [31:0] bus_master_addr;
 
@@ -96,7 +100,22 @@ module spark_soc_top #(
     logic software_irq;
     /* verilator lint_on UNUSEDSIGNAL */
     logic uart_irq;
+    logic blk_dma_irq;
+    logic gpu_done_irq;
     logic external_irq;
+
+    // Storage DMA & 2D GPU Hooks
+    logic        dma_doorbell_pulse;
+    logic        gpu_doorbell_pulse;
+    logic        dma_coh_ready_q;
+    logic        gpu_coh_ready_q;
+    logic        dma_active;
+    logic        gpu_active;
+    logic [31:0] dma_xfer_cnt;
+    logic [31:0] gpu_cmd_cnt;
+    /* verilator lint_off UNUSEDSIGNAL */
+    logic [31:0] fb_front_base_out;
+    /* verilator lint_on UNUSEDSIGNAL */
 
     // Custom Instruction & PIM Interface
     logic        cpu_pim_is_custom;
@@ -392,7 +411,17 @@ module spark_soc_top #(
     logic        dcache_flush_req;
     logic        dcache_flush_done;
 
-    wire dcache_for_walk = mmu_walk_req;
+    // Latch owner (MMU page walk vs CPU) so addr/we/funct3 never switch mid-REFILL/WRITEBACK
+    logic dcache_owner_walk_q;
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            dcache_owner_walk_q <= 1'b0;
+        end else if (u_dcache.state == 3'b000) begin
+            dcache_owner_walk_q <= mmu_walk_req;
+        end
+    end
+
+    wire dcache_for_walk = (u_dcache.state == 3'b000) ? mmu_walk_req : dcache_owner_walk_q;
     assign dcache_req_valid = dcache_for_walk ||
                               (data_req_active && (!sv32_active || data_xlated_q) && !ext_page_fault && !icache_stall && !pim_stall);
 
@@ -423,13 +452,13 @@ module spark_soc_top #(
     // Unified External Pipeline Stall
     assign ext_stall = (mmu_stall || icache_stall || dcache_stall || pim_stall) && !ext_page_fault;
 
-    assign mmu_walk_ready = mmu_walk_req && !dcache_stall;
+    assign mmu_walk_ready = mmu_walk_req && dcache_for_walk && !dcache_stall && dcache_hit;
     assign mmu_walk_rdata = dcache_rdata;
 
     // ========================================================================
     // 4. AXI4 Crossbar, L2 Cache, Banked DRAM & Coherence FSM
     // ========================================================================
-    localparam int AXI_MASTERS = 3;
+    localparam int AXI_MASTERS = 4;
     localparam int AXI_SLAVES  = 2;
 
     logic     [AXI_MASTERS-1:0] xbar_m_awvalid, xbar_m_awready;
@@ -544,18 +573,16 @@ module spark_soc_top #(
     assign xbar_m_ar[0]      = '{id:4'd0, addr:m0_addr_q, len:8'd0, size:AXI_SIZE_4B, burst:AXI_BURST_INCR};
     assign xbar_m_rready[0]  = (m0_state == M0_RD_R);
 
-    // M1 & M2 tied off (PIM uses direct 256-bit near-memory DRAM port)
-    assign xbar_m_awvalid[2:1] = 2'b00;
-    assign xbar_m_wvalid[2:1]  = 2'b00;
-    assign xbar_m_bready[2:1]  = 2'b11;
-    assign xbar_m_arvalid[2:1] = 2'b00;
-    assign xbar_m_rready[2:1]  = 2'b11;
-    assign xbar_m_aw[1]        = '0;
-    assign xbar_m_aw[2]        = '0;
-    assign xbar_m_w[1]         = '0;
-    assign xbar_m_w[2]         = '0;
-    assign xbar_m_ar[1]        = '0;
-    assign xbar_m_ar[2]        = '0;
+    // M1 tied off (PIM uses direct 256-bit near-memory DRAM port)
+    // M2 = Storage DMA (u_blk_dma), M3 = 2D GPU (u_gpu)
+    assign xbar_m_awvalid[1] = 1'b0;
+    assign xbar_m_wvalid[1]  = 1'b0;
+    assign xbar_m_bready[1]  = 1'b1;
+    assign xbar_m_arvalid[1] = 1'b0;
+    assign xbar_m_rready[1]  = 1'b1;
+    assign xbar_m_aw[1]      = '0;
+    assign xbar_m_w[1]       = '0;
+    assign xbar_m_ar[1]      = '0;
 
     axi4_xbar #(
         .NUM_MASTERS(AXI_MASTERS),
@@ -583,31 +610,70 @@ module spark_soc_top #(
     axi4_ar_t l2_dram_ar;
     axi4_r_t  l2_dram_r;
 
-    // Coherence Maintenance FSM (L1D flush -> L2 CLEAN_INV)
+    // Coherence Maintenance FSM (PIM: L1D flush -> L2 CLEAN_INV; DMA/GPU: L1D flush on doorbell & completion)
     logic        pim_coh_req, pim_coh_done_q;
     logic [31:0] pim_coh_base, pim_coh_len;
     logic        l2_maint_req, l2_maint_done;
     logic [1:0]  coh_phase_q;
+    logic        dma_active_q, gpu_active_q;
+    logic        dma_coh_pend_q, gpu_coh_pend_q;
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            coh_phase_q    <= 2'd0;
-            pim_coh_done_q <= 1'b0;
+            coh_phase_q     <= 2'd0;
+            pim_coh_done_q  <= 1'b0;
+            dma_coh_ready_q <= 1'b0;
+            gpu_coh_ready_q <= 1'b0;
+            dma_active_q    <= 1'b0;
+            gpu_active_q    <= 1'b0;
+            dma_coh_pend_q  <= 1'b0;
+            gpu_coh_pend_q  <= 1'b0;
         end else begin
-            pim_coh_done_q <= 1'b0;
+            pim_coh_done_q  <= 1'b0;
+            dma_active_q    <= dma_active;
+            gpu_active_q    <= gpu_active;
+
+            if (dma_doorbell_pulse) begin
+                dma_coh_pend_q  <= 1'b1;
+                dma_coh_ready_q <= 1'b0;
+            end
+            if (gpu_doorbell_pulse) begin
+                gpu_coh_pend_q  <= 1'b1;
+                gpu_coh_ready_q <= 1'b0;
+            end
+
             case (coh_phase_q)
-                2'd0: if (pim_coh_req && !pim_coh_done_q) coh_phase_q <= 2'd1;
+                2'd0: begin
+                    if (pim_coh_req && !pim_coh_done_q && !mmu_walk_req) begin
+                        coh_phase_q <= 2'd1;
+                    end else if ((dma_coh_pend_q || gpu_coh_pend_q ||
+                                  (dma_active_q && !dma_active) ||
+                                  (gpu_active_q && !gpu_active)) && !mmu_walk_req) begin
+                        coh_phase_q <= 2'd3;
+                    end
+                end
                 2'd1: if (dcache_flush_done) coh_phase_q <= 2'd2;
                 2'd2: if (l2_maint_done) begin
                     pim_coh_done_q <= 1'b1;
                     coh_phase_q    <= 2'd0;
+                end
+                2'd3: if (dcache_flush_done) begin
+                    if (dma_coh_pend_q) begin
+                        dma_coh_ready_q <= 1'b1;
+                        dma_coh_pend_q  <= 1'b0;
+                    end
+                    if (gpu_coh_pend_q) begin
+                        gpu_coh_ready_q <= 1'b1;
+                        gpu_coh_pend_q  <= 1'b0;
+                    end
+                    coh_phase_q <= 2'd0;
                 end
                 default: coh_phase_q <= 2'd0;
             endcase
         end
     end
 
-    assign dcache_flush_req = (coh_phase_q == 2'd1);
+    assign dcache_flush_req = (coh_phase_q == 2'd1) || (coh_phase_q == 2'd3);
     assign l2_maint_req     = (coh_phase_q == 2'd2);
 
     // Hardware Counters Wires
@@ -691,7 +757,13 @@ module spark_soc_top #(
         .rdata_disk        (rdata_disk),
 
         .cs_perf           (cs_perf),
-        .rdata_perf        (rdata_perf)
+        .rdata_perf        (rdata_perf),
+
+        .cs_blk_dma        (cs_blk_dma),
+        .rdata_blk_dma     (rdata_blk_dma),
+
+        .cs_gpu            (cs_gpu),
+        .rdata_gpu         (rdata_gpu)
     );
 
     // ========================================================================
@@ -808,7 +880,7 @@ module spark_soc_top #(
     // 9. PLIC (0xC000_0000)
     // ========================================================================
     plic #(
-        .NUM_SOURCES(4)
+        .NUM_SOURCES(5)
     ) u_plic (
         .clk          (clk),
         .rst_n        (rst_n),
@@ -818,7 +890,7 @@ module spark_soc_top #(
         .addr         (bus_master_addr[23:0]),
         .write_data   (bus_master_wdata),
         .read_data    (rdata_plic),
-        .irq_sources  ({pim_irq, 1'b0, uart_irq}), // Source 3=PIM, Source 2=Reserved, Source 1=UART
+        .irq_sources  ({pim_irq, gpu_done_irq, blk_dma_irq, uart_irq}), // 4=PIM, 3=GPU, 2=BLK_DMA, 1=UART
         .external_irq (external_irq)
     );
 
@@ -884,6 +956,81 @@ module spark_soc_top #(
     );
 
     // ========================================================================
+    // 11b. VirtIO-blk-Lite DMA Storage Controller (0x6000_0000, AXI4 M2)
+    // ========================================================================
+    blk_dma_ctrl #(
+        .SECTOR_SIZE (512),
+        .NUM_SECTORS (512),
+        .INIT_FILE   (DISK_INIT_FILE),
+        .DEFAULT_SEEK(20)
+    ) u_blk_dma (
+        .clk            (clk),
+        .rst_n          (rst_n),
+        .cs             (cs_blk_dma),
+        .read_en        (bus_master_read),
+        .write_en       (bus_master_write),
+        .addr           (bus_master_addr[15:0]),
+        .write_data     (bus_master_wdata),
+        .read_data      (rdata_blk_dma),
+        .m_awvalid      (xbar_m_awvalid[2]),
+        .m_awready      (xbar_m_awready[2]),
+        .m_aw           (xbar_m_aw[2]),
+        .m_wvalid       (xbar_m_wvalid[2]),
+        .m_wready       (xbar_m_wready[2]),
+        .m_w            (xbar_m_w[2]),
+        .m_bvalid       (xbar_m_bvalid[2]),
+        .m_bready       (xbar_m_bready[2]),
+        .m_b            (xbar_m_b[2]),
+        .m_arvalid      (xbar_m_arvalid[2]),
+        .m_arready      (xbar_m_arready[2]),
+        .m_ar           (xbar_m_ar[2]),
+        .m_rvalid       (xbar_m_rvalid[2]),
+        .m_rready       (xbar_m_rready[2]),
+        .m_r            (xbar_m_r[2]),
+        .doorbell_pulse (dma_doorbell_pulse),
+        .coh_ready      (dma_coh_ready_q),
+        .blk_dma_irq    (blk_dma_irq),
+        .dma_active     (dma_active),
+        .dma_xfer_cnt   (dma_xfer_cnt)
+    );
+
+    // ========================================================================
+    // 11c. 2D Command-Queue GPU Blitter (0x7000_0000, AXI4 M3)
+    // ========================================================================
+    gpu_2d_top u_gpu (
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .cs                (cs_gpu),
+        .read_en           (bus_master_read),
+        .write_en          (bus_master_write),
+        .addr              (bus_master_addr[15:0]),
+        .write_data        (bus_master_wdata),
+        .read_data         (rdata_gpu),
+        .m_awvalid         (xbar_m_awvalid[3]),
+        .m_awready         (xbar_m_awready[3]),
+        .m_aw              (xbar_m_aw[3]),
+        .m_wvalid          (xbar_m_wvalid[3]),
+        .m_wready          (xbar_m_wready[3]),
+        .m_w               (xbar_m_w[3]),
+        .m_bvalid          (xbar_m_bvalid[3]),
+        .m_bready          (xbar_m_bready[3]),
+        .m_b               (xbar_m_b[3]),
+        .m_arvalid         (xbar_m_arvalid[3]),
+        .m_arready         (xbar_m_arready[3]),
+        .m_ar              (xbar_m_ar[3]),
+        .m_rvalid          (xbar_m_rvalid[3]),
+        .m_rready          (xbar_m_rready[3]),
+        .m_r               (xbar_m_r[3]),
+        .vsync_in          (vga_vsync),
+        .doorbell_pulse    (gpu_doorbell_pulse),
+        .coh_ready         (gpu_coh_ready_q),
+        .gpu_done_irq      (gpu_done_irq),
+        .fb_front_base_out (fb_front_base_out),
+        .gpu_active        (gpu_active),
+        .gpu_cmd_cnt       (gpu_cmd_cnt)
+    );
+
+    // ========================================================================
     // 12. Hardware Performance Counters (0x5000_0000)
     // ========================================================================
     logic icache_stall_q, dcache_stall_q;
@@ -917,13 +1064,17 @@ module spark_soc_top #(
         .evt_l1d_hit           (evt_l1d_hit),
         .evt_l1d_miss          (evt_l1d_miss),
         .evt_pim_active        (pim_active),
+        .evt_dma_active        (dma_active),
+        .evt_gpu_active        (gpu_active),
         .l2_hit_cnt            (l2_hit_cnt),
         .l2_miss_cnt           (l2_miss_cnt),
         .l2_wb_cnt             (l2_wb_cnt),
         .dram_row_hit_cnt      (dram_row_hit_cnt),
         .dram_row_miss_cnt     (dram_row_miss_cnt),
         .dram_row_conflict_cnt (dram_row_conflict_cnt),
-        .dram_axi_beats_cnt    (dram_axi_beats_cnt)
+        .dram_axi_beats_cnt    (dram_axi_beats_cnt),
+        .dma_xfer_cnt          (dma_xfer_cnt),
+        .gpu_cmd_cnt           (gpu_cmd_cnt)
     );
 
 endmodule

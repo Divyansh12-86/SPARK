@@ -14,10 +14,21 @@
 
 // Processing-In-Memory Subsystem
 #define PIM_BASE 0x30000000L
-#define PIM_IRQ  3
+#define PIM_IRQ  4
 
-// RAMDisk Block Storage Device (root filesystem)
+// RAMDisk Block Storage Device (legacy MMIO, kept for compatibility)
 #define RAMDISK_BASE 0x40000000L
+
+// Hardware Performance Counters
+#define PERF_BASE 0x50000000L
+
+// VirtIO-blk-Lite DMA Block Storage Controller
+#define BLK_DMA_BASE 0x60000000L
+#define BLK_DMA_IRQ  2
+
+// Asynchronous 2D Command-Queue GPU Blitter
+#define GPU_BASE 0x70000000L
+#define GPU_IRQ  3
 
 // Main System RAM
 #define KERNBASE 0x80000000L

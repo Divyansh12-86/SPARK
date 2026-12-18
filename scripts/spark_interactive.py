@@ -304,48 +304,67 @@ def run_automated_tests(bridge: SparkBridge):
 
     bridge.start_receiver(print_output=True, output_callback=log_cb)
 
+    all_ok = True
+
     # Test 1: Wait for xv6 boot & prompt
     print("\n[TEST 1] Waiting for xv6 shell prompt ($ )...")
     time.sleep(0.2)
     bridge.send_command("")
     ok = bridge.wait_for_pattern("$ ", timeout=8.0)
+    all_ok = all_ok and ok
     print(f"  Result: {'PASS' if ok else 'FAIL (Timeout waiting for prompt)'}")
 
     # Test 2: Send 'help' command
     print("\n[TEST 2] Sending 'help' command via UART RX...")
     bridge.send_command("help")
     ok = bridge.wait_for_pattern("Built-in Commands", timeout=8.0)
+    all_ok = all_ok and ok
     print(f"  Result: {'PASS' if ok else 'FAIL'}")
 
-    # Test 3: Send 'ls' command
+    # Test 3: Send 'ls' command (real on-disk directory read via DMA)
     print("\n[TEST 3] Sending 'ls' command via UART RX...")
     bridge.send_command("ls")
     ok = bridge.wait_for_pattern("pim_bench", timeout=8.0)
+    all_ok = all_ok and ok
     print(f"  Result: {'PASS' if ok else 'FAIL'}")
 
-    # Test 4: Send 'uname -a' command
-    print("\n[TEST 4] Sending 'uname -a' command via UART RX...")
+    # Test 4: Send 'cat README' command (real on-disk file read via DMA)
+    print("\n[TEST 4] Sending 'cat README' command via UART RX...")
+    bridge.send_command("cat README")
+    ok = bridge.wait_for_pattern("Welcome to xv6 running on SPARK RISC-V SoC!", timeout=8.0)
+    all_ok = all_ok and ok
+    print(f"  Result: {'PASS' if ok else 'FAIL'}")
+
+    # Test 5: Send 'uname -a' command
+    print("\n[TEST 5] Sending 'uname -a' command via UART RX...")
     bridge.send_command("uname -a")
     ok = bridge.wait_for_pattern("SPARK-RV32I", timeout=8.0)
+    all_ok = all_ok and ok
     print(f"  Result: {'PASS' if ok else 'FAIL'}")
 
-    # Test 5: Send 'echo Hello_SPARK_from_Python'
-    print("\n[TEST 5] Sending 'echo Hello_SPARK_from_Python'...")
+    # Test 6: Send 'echo Hello_SPARK_from_Python'
+    print("\n[TEST 6] Sending 'echo Hello_SPARK_from_Python'...")
     bridge.send_command("echo Hello_SPARK_from_Python")
     ok = bridge.wait_for_pattern("Hello_SPARK_from_Python", timeout=8.0)
+    all_ok = all_ok and ok
     print(f"  Result: {'PASS' if ok else 'FAIL'}")
 
-    # Test 6: Inject Mouse coordinates
-    print("\n[TEST 6] Injecting Mouse coordinates (X=160, Y=120, BTN=1)...")
+    # Test 7: Inject Mouse coordinates
+    print("\n[TEST 7] Injecting Mouse coordinates (X=160, Y=120, BTN=1)...")
     bridge.send_mouse(160, 120, 1)
     time.sleep(0.1)
     bridge.send_mouse(200, 150, 0)
     print("  Result: PASS (Mouse coordinates and click dispatched to SoC registers)")
 
     print("\n===============================================================")
-    print("  ALL AUTOMATED INTERACTION TESTS COMPLETED SUCCESSFULLY!      ")
+    if all_ok:
+        print("  ALL AUTOMATED INTERACTION TESTS PASSED (7/7)!                ")
+    else:
+        print("  SOME AUTOMATED INTERACTION TESTS FAILED!                     ")
     print("===============================================================")
     bridge.close()
+    if not all_ok:
+        sys.exit(1)
 
 
 def main():

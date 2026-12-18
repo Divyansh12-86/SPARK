@@ -12,7 +12,7 @@
 module axi4_xbar
     import axi4_pkg::*;
 #(
-    parameter int NUM_MASTERS = 3,
+    parameter int NUM_MASTERS = 4,
     parameter int NUM_SLAVES  = 2
 ) (
     input  logic clk,

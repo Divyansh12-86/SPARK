@@ -133,7 +133,9 @@ module soc_top #(
 
         .cs_ram            (cs_ram),
         .rdata_ram         (rdata_ram),
-        .rdata_perf        (32'b0)
+        .rdata_perf        (32'b0),
+        .rdata_blk_dma     (32'b0),
+        .rdata_gpu         (32'b0)
     );
 
     // ========================================================================

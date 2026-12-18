@@ -61,7 +61,15 @@ module bus_interconnect (
 
     // Slave 8: Hardware Performance Counters (0x5000_0000)
     output logic        cs_perf,
-    input  logic [31:0] rdata_perf
+    input  logic [31:0] rdata_perf,
+
+    // Slave 9: DMA Block Storage Controller (0x6000_0000)
+    output logic        cs_blk_dma,
+    input  logic [31:0] rdata_blk_dma,
+
+    // Slave 10: 2D Command-Queue GPU (0x7000_0000)
+    output logic        cs_gpu,
+    input  logic [31:0] rdata_gpu
 );
 
     // ------------------------------------------------------------------------
@@ -75,8 +83,10 @@ module bus_interconnect (
         cs_ram   = 1'b0;
         cs_pim   = 1'b0;
         cs_vga   = 1'b0;
-        cs_disk  = 1'b0;
-        cs_perf  = 1'b0;
+        cs_disk    = 1'b0;
+        cs_perf    = 1'b0;
+        cs_blk_dma = 1'b0;
+        cs_gpu     = 1'b0;
 
         if (master_addr[31:28] == 4'h0) begin
             // 0x0000_0000 - 0x0FFF_FFFF: Boot ROM
@@ -96,6 +106,12 @@ module bus_interconnect (
         end else if (master_addr[31:24] == 8'h50) begin
             // 0x5000_0000 - 0x50FF_FFFF: Hardware Performance Counters
             cs_perf = master_read_en || master_write_en;
+        end else if (master_addr[31:24] == 8'h60) begin
+            // 0x6000_0000 - 0x60FF_FFFF: DMA Block Storage Controller
+            cs_blk_dma = master_read_en || master_write_en;
+        end else if (master_addr[31:24] == 8'h70) begin
+            // 0x7000_0000 - 0x70FF_FFFF: 2D Command-Queue GPU
+            cs_gpu = master_read_en || master_write_en;
         end else if (master_addr[31:28] == 4'h8) begin
             // 0x8000_0000 - 0x8FFF_FFFF: Main RAM
             cs_ram = master_read_en || master_write_en;
@@ -116,7 +132,9 @@ module bus_interconnect (
         else if (cs_clint)  master_read_data = rdata_clint;
         else if (cs_pim)    master_read_data = rdata_pim;
         else if (cs_disk)   master_read_data = rdata_disk;
-        else if (cs_perf)   master_read_data = rdata_perf;
+        else if (cs_perf)    master_read_data = rdata_perf;
+        else if (cs_blk_dma) master_read_data = rdata_blk_dma;
+        else if (cs_gpu)     master_read_data = rdata_gpu;
         else if (cs_plic)   master_read_data = rdata_plic;
         else if (cs_ram)    master_read_data = rdata_ram;
         else if (cs_vga)    master_read_data = rdata_vga;

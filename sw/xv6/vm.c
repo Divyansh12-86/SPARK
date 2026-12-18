@@ -107,6 +107,15 @@ pagetable_t kvmmake(void) {
     // Identity map RAMDisk Block Device (0x4000_0000)
     kvmmap(kpgtbl, RAMDISK_BASE, RAMDISK_BASE, 256*1024, PTE_R | PTE_W);
 
+    // Identity map Performance Counters (0x5000_0000)
+    kvmmap(kpgtbl, PERF_BASE, PERF_BASE, PGSIZE, PTE_R | PTE_W);
+
+    // Identity map VirtIO-blk-Lite DMA Storage Controller (0x6000_0000)
+    kvmmap(kpgtbl, BLK_DMA_BASE, BLK_DMA_BASE, PGSIZE, PTE_R | PTE_W);
+
+    // Identity map 2D GPU Controller (0x7000_0000)
+    kvmmap(kpgtbl, GPU_BASE, GPU_BASE, PGSIZE, PTE_R | PTE_W);
+
     // Identity map PLIC (0xC000_0000)
     kvmmap(kpgtbl, PLIC, PLIC, 0x400000, PTE_R | PTE_W);
 

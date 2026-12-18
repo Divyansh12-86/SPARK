@@ -121,12 +121,24 @@ static void term_execute(term_state_t *t, const char *cmd) {
         wm_close_window_repair(0);
         return;
     } else if (strncmp(cmd, "ls", 2) == 0) {
-        term_puts(t, "README     512B\n");
-        term_puts(t, "init      2048B\n");
-        term_puts(t, "sh        4096B\n");
-        term_puts(t, "pim_bench 1024B\n");
+        char names[16][DIRSIZ + 1];
+        uint sizes[16], inums[16], types[16];
+        int n = fs_list_root(names, sizes, inums, types, 16);
+        for (int i = 0; i < n; i++) {
+            term_puts(t, names[i]);
+            term_puts(t, "\n");
+        }
+    } else if (strncmp(cmd, "cat ", 4) == 0) {
+        char fbuf[256];
+        if (fs_read_file(cmd + 4, fbuf, sizeof(fbuf)) >= 0) {
+            term_puts(t, fbuf);
+        } else {
+            term_puts(t, "cat: not found: ");
+            term_puts(t, cmd + 4);
+            term_putc(t, '\n');
+        }
     } else if (strncmp(cmd, "cat", 3) == 0) {
-        term_puts(t, "Welcome to SPARK\nxv6 GUI Desktop!\n");
+        term_puts(t, "usage: cat <file>\n");
     } else if (strncmp(cmd, "pim", 3) == 0) {
         term_puts(t, "PIM Accelerator:\n");
         term_puts(t, "8-Lane SIMD Online\n");

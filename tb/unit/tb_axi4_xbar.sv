@@ -11,7 +11,7 @@
 module tb_axi4_xbar;
     import axi4_pkg::*;
 
-    localparam int NUM_MASTERS = 3;
+    localparam int NUM_MASTERS = 4;
     localparam int NUM_SLAVES  = 2;
 
     logic clk;
@@ -168,34 +168,39 @@ module tb_axi4_xbar;
         end
         #25; rst_n = 1;
 
-        // Test 1: Concurrent M0 + M1 4-beat write bursts to S0 (0x8000_0000 & 0x8000_0100)
+        // Test 1: Concurrent M0 + M1 + M2 + M3 4-beat write bursts to S0
         @(negedge clk);
         m_awvalid[0] = 1; m_aw[0] = '{id:4'd1, addr:32'h8000_0000, len:8'd3, size:AXI_SIZE_4B, burst:AXI_BURST_INCR};
         m_awvalid[1] = 1; m_aw[1] = '{id:4'd2, addr:32'h8000_0100, len:8'd3, size:AXI_SIZE_4B, burst:AXI_BURST_INCR};
+        m_awvalid[2] = 1; m_aw[2] = '{id:4'd3, addr:32'h8000_0200, len:8'd3, size:AXI_SIZE_4B, burst:AXI_BURST_INCR};
+        m_awvalid[3] = 1; m_aw[3] = '{id:4'd4, addr:32'h8000_0300, len:8'd3, size:AXI_SIZE_4B, burst:AXI_BURST_INCR};
 
         begin
-            int b0_cnt = 0, b1_cnt = 0;
-            int m0_beat = 0, m1_beat = 0;
-            for (int cyc = 0; cyc < 40 && (b0_cnt == 0 || b1_cnt == 0); cyc++) begin
+            automatic int b_cnt [4] = '{0, 0, 0, 0};
+            automatic int m_beat [4] = '{0, 0, 0, 0};
+            for (int cyc = 0; cyc < 80 && (b_cnt[0] == 0 || b_cnt[1] == 0 || b_cnt[2] == 0 || b_cnt[3] == 0); cyc++) begin
                 @(negedge clk);
-                m_wvalid[0] = (m0_beat < 4);
-                m_w[0] = '{data:32'hA000_0000 + m0_beat, strb:4'hF, last:(m0_beat == 3)};
-                m_wvalid[1] = (m1_beat < 4);
-                m_w[1] = '{data:32'hB000_0000 + m1_beat, strb:4'hF, last:(m1_beat == 3)};
+                for (int m = 0; m < 4; m++) begin
+                    m_wvalid[m] = (m_beat[m] < 4);
+                    m_w[m] = '{data:(32'hA000_0000 + (m << 24) + m_beat[m]), strb:4'hF, last:(m_beat[m] == 3)};
+                end
                 @(posedge clk);
-                if (m_awvalid[0] && m_awready[0]) m_awvalid[0] = 0;
-                if (m_awvalid[1] && m_awready[1]) m_awvalid[1] = 0;
-                if (m_wvalid[0] && m_wready[0]) m0_beat++;
-                if (m_wvalid[1] && m_wready[1]) m1_beat++;
-                if (m_bvalid[0] && m_bready[0]) b0_cnt++;
-                if (m_bvalid[1] && m_bready[1]) b1_cnt++;
+                for (int m = 0; m < 4; m++) begin
+                    if (m_awvalid[m] && m_awready[m]) m_awvalid[m] = 0;
+                    if (m_wvalid[m]  && m_wready[m])  m_beat[m]++;
+                    if (m_bvalid[m]  && m_bready[m])  b_cnt[m]++;
+                end
             end
             m_wvalid = '0;
-            if (b0_cnt == 1 && b1_cnt == 1 && s0_mem[0] == 32'hA000_0000 && s0_mem[64] == 32'hB000_0000) begin
-                $display("[PASS] Test 1: Concurrent M0+M1 4-beat bursts to S0 succeeded");
+            if (b_cnt[0] == 1 && b_cnt[1] == 1 && b_cnt[2] == 1 && b_cnt[3] == 1 &&
+                s0_mem[0] == 32'hA000_0000 && s0_mem[64] == 32'hA100_0000 &&
+                s0_mem[128] == 32'hA200_0000 && s0_mem[192] == 32'hA300_0000) begin
+                $display("[PASS] Test 1: Concurrent 4-master (M0+M1+M2+M3) bursts to S0 succeeded");
                 pass_count++;
             end else begin
-                $error("[FAIL] Test 1: b0=%0d b1=%0d mem0=%08h mem64=%08h", b0_cnt, b1_cnt, s0_mem[0], s0_mem[64]);
+                $error("[FAIL] Test 1: b={%0d,%0d,%0d,%0d} mem={%08h,%08h,%08h,%08h}",
+                       b_cnt[0], b_cnt[1], b_cnt[2], b_cnt[3],
+                       s0_mem[0], s0_mem[64], s0_mem[128], s0_mem[192]);
                 fail_count++;
             end
         end
@@ -218,7 +223,7 @@ module tb_axi4_xbar;
                 end
             end
             inject_s0_stall = 0;
-            if (rbeat == 4 && rbuf[0] == 32'hB000_0000 && rbuf[3] == 32'hB000_0003) begin
+            if (rbeat == 4 && rbuf[0] == 32'hA100_0000 && rbuf[3] == 32'hA100_0003) begin
                 $display("[PASS] Test 2: M0 read burst with slave backpressure matched");
                 pass_count++;
             end else begin

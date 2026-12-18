@@ -35,6 +35,8 @@ vlog -work work -sv +incdir+../rtl/pkg +incdir+../rtl/bus ../rtl/pkg/riscv_pkg.s
     ../rtl/bus/axi4_to_lite.sv \
     ../rtl/mem_subsys/l2_cache.sv \
     ../rtl/mem_subsys/dram_ctrl_model.sv \
+    ../rtl/storage/blk_dma_ctrl.sv \
+    ../rtl/gpu/gpu_2d_top.sv \
     ../rtl/pim/pim_buffer.sv \
     ../rtl/pim/pim_simd_alu.sv \
     ../rtl/pim/pim_ctrl.sv \

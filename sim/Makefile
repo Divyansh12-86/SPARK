@@ -62,6 +62,8 @@ SRCS = $(RTL_DIR)/pkg/riscv_pkg.sv \
        $(RTL_DIR)/bus/axi4_to_lite.sv \
        $(RTL_DIR)/mem_subsys/l2_cache.sv \
        $(RTL_DIR)/mem_subsys/dram_ctrl_model.sv \
+       $(RTL_DIR)/storage/blk_dma_ctrl.sv \
+       $(RTL_DIR)/gpu/gpu_2d_top.sv \
        $(RTL_DIR)/pim/pim_buffer.sv \
        $(RTL_DIR)/pim/pim_simd_alu.sv \
        $(RTL_DIR)/pim/pim_ctrl.sv \

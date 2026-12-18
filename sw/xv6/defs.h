@@ -33,6 +33,8 @@ void            iupdate(struct inode*);
 int             readi(struct inode*, int, uint32_t, uint, uint);
 void            stati(struct inode*, struct stat*);
 int             writei(struct inode*, int, uint32_t, uint, uint);
+int             fs_list_root(char names[][DIRSIZ + 1], uint sizes[], uint inums[], uint types[], int max_entries);
+int             fs_read_file(const char *name, char *out_buf, int max_len);
 
 // kalloc.c
 void*           kalloc(void);

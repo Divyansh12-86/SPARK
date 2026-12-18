@@ -32,7 +32,7 @@ void main() {
     binit();            // Buffer cache
     ramdisk_init();     // RAMDisk block device
     fsinit(ROOTDEV);    // xv6 filesystem
-    printf("[xv6] RAMDisk block device mounted at 0x40000000 (size: %d blocks)\n", FSSIZE);
+    printf("[xv6] VirtIO-blk-Lite DMA mounted at 0x60000000 (size: %d blocks)\n", FSSIZE);
     printf("[xv6] File system initialized successfully\n");
 
     procinit();         // Process table

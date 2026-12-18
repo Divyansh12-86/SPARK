@@ -90,11 +90,17 @@ module plic #(
     always_comb begin
         if (cs && read_en) begin
             case (addr)
-                24'h000004: read_data = priority_regs[1];
                 24'h001000: read_data = enable_reg;
                 24'h200000: read_data = threshold_reg;
                 24'h200004: read_data = claimed_source; // Read Claim returns ID
-                default:    read_data = 32'b0;
+                default: begin
+                    read_data = 32'b0;
+                    for (int i = 1; i < NUM_SOURCES; i++) begin
+                        if (addr == 24'(i * 4)) begin
+                            read_data = priority_regs[i];
+                        end
+                    end
+                end
             endcase
         end else begin
             read_data = 32'b0;
@@ -113,13 +119,18 @@ module plic #(
             threshold_reg <= 32'b0;
         end else if (cs && write_en) begin
             case (addr)
-                24'h000004: priority_regs[1] <= write_data;
                 24'h001000: enable_reg       <= write_data;
                 24'h200000: threshold_reg    <= write_data;
                 24'h200004: begin
                     // Write to complete register (acknowledge)
                 end
-                default: ;
+                default: begin
+                    for (int i = 1; i < NUM_SOURCES; i++) begin
+                        if (addr == 24'(i * 4)) begin
+                            priority_regs[i] <= write_data;
+                        end
+                    end
+                end
             endcase
         end
     end
