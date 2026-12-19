@@ -152,7 +152,7 @@ module tb_blk_dma_ctrl;
             @(posedge clk); cyc_cnt++;
             if (blk_dma_irq) break;
         end
-        if (blk_dma_irq && dram[7] == 32'h1 && dram[1024] == 32'hD15C_0000 && dram[1024+255] == 32'hD15C_00FF && dma_xfer_cnt == 2) begin
+        if (blk_dma_irq && dram[7] == 32'h1 && dram[1024] == 32'hD15C_0000 && dram[1024+255] == 32'hD15C_00FF && dma_xfer_cnt == 4) begin
             $display("[PASS] Test 3: Multi-sector DMA READ persistence verified in %0d cycles (xfers=%0d)", cyc_cnt, dma_xfer_cnt);
             pass_count++;
         end else begin

@@ -62,6 +62,9 @@ module dram_ctrl_model
     output logic [31:0] dram_axi_beats_cnt
 );
 
+    logic _unused_dram_axi;
+    assign _unused_dram_axi = &{1'b0, s_aw.size, s_aw.burst, s_ar.size, s_ar.burst};
+
     localparam int ADDR_BITS = $clog2(DEPTH);
 
     // Backing Store (32-bit words; preloaded with INIT_FILE if specified)

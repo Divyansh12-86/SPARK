@@ -56,6 +56,9 @@ module gpu_2d_top
     output logic [31:0] gpu_cmd_cnt
 );
 
+    logic _unused_gpu_axi;
+    assign _unused_gpu_axi = &{1'b0, m_b, m_r.id, m_r.resp};
+
     localparam logic [31:0] CMD_FILL_RECT    = 32'h01;
     localparam logic [31:0] CMD_DRAW_LINE    = 32'h02;
     localparam logic [31:0] CMD_BLIT_RECT    = 32'h03;
@@ -106,16 +109,14 @@ module gpu_2d_top
     // Rectangle / Blit Working Registers
     logic [15:0] cur_x_q, cur_y_q;
     logic [15:0] end_x_q, end_y_q;
-    logic [15:0] rect_x0_q, rect_w_q;
+    logic [15:0] rect_x0_q;
     logic [15:0] color_q;
-    logic [31:0] src_base_q;
     logic [31:0] src_row_addr_q;
     logic [31:0] wr_addr_q;
     logic [31:0] wr_data_q;
     logic [3:0]  wr_strb_q;
     logic [7:0]  burst_len_q;
     logic [3:0]  burst_rem_q;
-    logic [31:0] blit_buf_q;
 
     // Bresenham Line Registers
     logic signed [16:0] lx_q, ly_q, lx1_q, ly1_q;
@@ -174,7 +175,9 @@ module gpu_2d_top
         input logic [15:0] y
     );
         logic [31:0] px_idx;
+        logic _unused_px;
         px_idx = ({16'b0, y} * stride) + {16'b0, x};
+        _unused_px = &{1'b0, px_idx[31], px_idx[0]};
         return base + {px_idx[30:1], 2'b00};
     endfunction
 
@@ -202,16 +205,13 @@ module gpu_2d_top
             end_x_q        <= 16'd0;
             end_y_q        <= 16'd0;
             rect_x0_q      <= 16'd0;
-            rect_w_q       <= 16'd0;
             color_q        <= 16'd0;
-            src_base_q     <= 32'b0;
             src_row_addr_q <= 32'b0;
             wr_addr_q      <= 32'b0;
             wr_data_q      <= 32'b0;
             wr_strb_q      <= 4'hF;
             burst_len_q    <= 8'd0;
             burst_rem_q    <= 4'd0;
-            blit_buf_q     <= 32'b0;
             lx_q           <= '0;
             ly_q           <= '0;
             lx1_q          <= '0;
@@ -284,7 +284,6 @@ module gpu_2d_top
                             rect_x0_q <= cmd_w1_q[15:0];
                             cur_x_q   <= cmd_w1_q[15:0];
                             cur_y_q   <= cmd_w1_q[31:16];
-                            rect_w_q  <= cmd_w2_q[15:0];
                             end_x_q   <= cmd_w1_q[15:0] + cmd_w2_q[15:0];
                             end_y_q   <= cmd_w1_q[31:16] + cmd_w2_q[31:16];
                             color_q   <= cmd_w3_q[15:0];
@@ -322,12 +321,10 @@ module gpu_2d_top
                         end
 
                         CMD_BLIT_RECT: begin
-                            src_base_q     <= cmd_w1_q;
                             src_row_addr_q <= cmd_w1_q;
                             rect_x0_q      <= cmd_w2_q[15:0];
                             cur_x_q        <= cmd_w2_q[15:0];
                             cur_y_q        <= cmd_w2_q[31:16];
-                            rect_w_q       <= cmd_w3_q[15:0];
                             end_x_q        <= cmd_w2_q[15:0] + cmd_w3_q[15:0];
                             end_y_q        <= cmd_w2_q[31:16] + cmd_w3_q[31:16];
                             if (cmd_w3_q[15:0] == 16'd0 || cmd_w3_q[31:16] == 16'd0) begin
@@ -450,7 +447,6 @@ module gpu_2d_top
 
                 ST_BLIT_R: begin
                     if (m_rvalid) begin
-                        blit_buf_q    <= m_r.data;
                         wr_addr_q     <= px_word_addr(fb_back_q, fb_stride_q, cur_x_q, cur_y_q);
                         wr_data_q     <= m_r.data;
                         wr_strb_q     <= 4'hF;

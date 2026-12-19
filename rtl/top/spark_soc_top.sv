@@ -679,6 +679,11 @@ module spark_soc_top #(
     // Hardware Counters Wires
     logic [31:0] l2_hit_cnt, l2_miss_cnt, l2_wb_cnt;
     logic [31:0] dram_row_hit_cnt, dram_row_miss_cnt, dram_row_conflict_cnt, dram_refresh_cnt, dram_axi_beats_cnt;
+
+    logic _unused_top_signals;
+    assign _unused_top_signals = &{1'b0,
+        xbar_m_awready[1], xbar_m_wready[1], xbar_m_bvalid[1], xbar_m_b[1], xbar_m_b[0],
+        xbar_m_arready[1], xbar_m_rvalid[1], xbar_m_r[1], dram_refresh_cnt};
     logic        dram_pim_req, dram_pim_we, dram_pim_ready;
     logic [31:0] dram_pim_addr;
     logic [7:0][31:0] dram_pim_wdata, dram_pim_rdata;

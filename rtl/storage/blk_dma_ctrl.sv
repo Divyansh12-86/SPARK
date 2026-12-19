@@ -57,6 +57,9 @@ module blk_dma_ctrl
     output logic [31:0] dma_xfer_cnt
 );
 
+    logic _unused_dma_axi;
+    assign _unused_dma_axi = &{1'b0, m_b, m_r.id, m_r.resp};
+
     localparam int TOTAL_WORDS = (SECTOR_SIZE * NUM_SECTORS) / 4; // 65536 words
     localparam int WORD_ADDR_W = $clog2(TOTAL_WORDS);
 
@@ -278,7 +281,8 @@ module blk_dma_ctrl
                     if (m_bvalid) begin
                         cur_mem_addr_q <= cur_mem_addr_q + 32'd32;
                         if (burst_idx_q == 5'd15) begin
-                            burst_idx_q <= 5'd0;
+                            burst_idx_q  <= 5'd0;
+                            dma_xfer_cnt <= dma_xfer_cnt + 32'd1; // Per-sector count (512B/sector)
                             if (sec_rem_q <= 8'd1) begin
                                 state <= ST_DESC_WB_AW;
                             end else begin
@@ -308,7 +312,8 @@ module blk_dma_ctrl
                         if (m_r.last || (beat_idx_q == 3'd7)) begin
                             cur_mem_addr_q <= cur_mem_addr_q + 32'd32;
                             if (burst_idx_q == 5'd15) begin
-                                burst_idx_q <= 5'd0;
+                                burst_idx_q  <= 5'd0;
+                                dma_xfer_cnt <= dma_xfer_cnt + 32'd1; // Per-sector count (512B/sector)
                                 if (sec_rem_q <= 8'd1) begin
                                     state <= ST_DESC_WB_AW;
                                 end else begin
@@ -343,7 +348,6 @@ module blk_dma_ctrl
                     if (m_bvalid) begin
                         head_q        <= next_head;
                         irq_pending_q <= 1'b1;
-                        dma_xfer_cnt  <= dma_xfer_cnt + 32'd1;
                         state         <= ST_IDLE;
                     end
                 end

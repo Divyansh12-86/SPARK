@@ -62,6 +62,9 @@ module perf_counters (
     input  logic [31:0] gpu_cmd_cnt
 );
 
+    logic _unused_wdata;
+    assign _unused_wdata = &{1'b0, write_data[31:2]};
+
     logic        enable_q;
     logic [31:0] cycles_q;
     logic [31:0] instret_q;

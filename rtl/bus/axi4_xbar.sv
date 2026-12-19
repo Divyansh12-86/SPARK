@@ -65,6 +65,8 @@ module axi4_xbar
 
     // Address Decode: S0 = Main RAM (0x8000_0000 - 0x8FFF_FFFF), S1 = MMIO
     function automatic logic decode_slave(input logic [31:0] addr);
+        logic _unused_addr;
+        _unused_addr = &{1'b0, addr[27:0]};
         return (addr[31:28] == 4'h8) ? 1'b0 : 1'b1;
     endfunction
 

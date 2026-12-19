@@ -42,6 +42,9 @@ module axi4_to_lite
     input  logic [31:0] bus_rdata
 );
 
+    logic _unused_axi_meta;
+    assign _unused_axi_meta = &{1'b0, s_aw.size, s_aw.burst, s_ar.size, s_ar.burst};
+
     typedef enum logic [2:0] {
         ST_IDLE     = 3'b000,
         ST_WR_DATA  = 3'b001,

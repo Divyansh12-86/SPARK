@@ -67,6 +67,9 @@ module l2_cache
     output logic [31:0] l2_wb_cnt
 );
 
+    logic _unused_l2_axi;
+    assign _unused_l2_axi = &{1'b0, s_aw.size, s_aw.burst, s_ar.size, s_ar.burst, m_b, m_r.id, m_r.resp};
+
     localparam int SET_W = $clog2(NUM_SETS);
     localparam int TAG_W = 32 - SET_W - 5;
     localparam int WAY_W = $clog2(NUM_WAYS);

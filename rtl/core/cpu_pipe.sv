@@ -234,7 +234,9 @@ module cpu_pipe
             );
             assign instr_if = (pc_if[31]) ? ext_instr_rdata : instr_if_rom;
         end else begin : gen_ext_imem
+            logic _unused_imem;
             assign instr_if_rom = 32'b0;
+            assign _unused_imem = &{1'b0, instr_if_rom};
             assign instr_if     = ext_instr_rdata;
         end
     endgenerate
