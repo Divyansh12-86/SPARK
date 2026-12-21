@@ -6,8 +6,8 @@ BSIZE = 512
 FSSIZE = 512
 FSMAGIC = 0x10203040
 
-def make_fs(img_path):
-    img = bytearray(FSSIZE * BSIZE)
+def make_fs(img_path, fssize=FSSIZE):
+    img = bytearray(fssize * BSIZE)
 
     # Block 1: Superblock
     # struct superblock:
@@ -19,7 +19,7 @@ def make_fs(img_path):
     #   uint32_t logstart;
     #   uint32_t inodestart;
     #   uint32_t bmapstart;
-    sb = struct.pack("<8I", FSMAGIC, FSSIZE, FSSIZE - 50, 64, 30, 2, 32, 48)
+    sb = struct.pack("<8I", FSMAGIC, fssize, fssize - 50, 64, 30, 2, 32, 48)
     img[1 * BSIZE : 1 * BSIZE + len(sb)] = sb
 
     # Inode 1: Root directory
@@ -62,8 +62,12 @@ def make_fs(img_path):
 
     with open(img_path, 'wb') as f:
         f.write(img)
-    print(f"[MKFS] Successfully generated {img_path} ({len(img)} bytes, {FSSIZE} blocks)")
+    print(f"[MKFS] Successfully generated {img_path} ({len(img)} bytes, {fssize} blocks)")
 
 if __name__ == "__main__":
-    out_file = sys.argv[1] if len(sys.argv) > 1 else "fs.img"
-    make_fs(out_file)
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out_file", nargs="?", default="fs.img")
+    ap.add_argument("--blocks", type=int, default=FSSIZE)
+    args = ap.parse_args()
+    make_fs(args.out_file, args.blocks)

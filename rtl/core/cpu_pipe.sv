@@ -21,9 +21,10 @@
 module cpu_pipe
     import riscv_pkg::*;
 #(
-    parameter logic [31:0] RESET_ADDR = 32'h0000_0000,
-    parameter int          MEM_DEPTH  = 1024,
-    parameter              INIT_FILE  = ""
+    parameter logic [31:0] RESET_ADDR       = 32'h0000_0000,
+    parameter int          MEM_DEPTH        = 1024,
+    parameter              INIT_FILE        = "",
+    parameter bit          USE_INTERNAL_MEM = 1'b1
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -221,16 +222,23 @@ module cpu_pipe
 
     logic [31:0] instr_if_rom;
 
-    instr_mem #(
-        .DEPTH     (MEM_DEPTH),
-        .INIT_FILE (INIT_FILE)
-    ) u_instr_mem (
-        .addr  (pc_if),
-        .instr (instr_if_rom)
-    );
-
-    // Mux between internal Boot ROM (0x0000_0000) and Main RAM (0x8000_0000)
-    assign instr_if = (pc_if[31]) ? ext_instr_rdata : instr_if_rom;
+    generate
+        if (USE_INTERNAL_MEM) begin : gen_int_imem
+            instr_mem #(
+                .DEPTH     (MEM_DEPTH),
+                .INIT_FILE (INIT_FILE)
+            ) u_instr_mem (
+                .addr  (pc_if),
+                .instr (instr_if_rom)
+            );
+            assign instr_if = (pc_if[31]) ? ext_instr_rdata : instr_if_rom;
+        end else begin : gen_ext_imem
+            logic _unused_imem;
+            assign instr_if_rom = 32'b0;
+            assign _unused_imem = &{1'b0, instr_if_rom};
+            assign instr_if     = ext_instr_rdata;
+        end
+    endgenerate
 
     if_id_reg u_if_id_reg (
         .clk      (clk),
@@ -509,22 +517,31 @@ module cpu_pipe
     // ========================================================================
     // 4. STAGE 4: MEMORY ACCESS (MEM)
     // ========================================================================
-    data_mem #(
-        .DEPTH(MEM_DEPTH)
-    ) u_data_mem (
-        .clk        (clk),
-        .mem_read   (mem_read_mem),
-        .mem_write  (mem_write_mem),
-        .funct3     (funct3_mem),
-        .addr       (alu_result_mem),
-        .write_data (write_data_mem),
-        .read_data  (mem_read_data_mem)
-    );
-
-    // Mux between internal data memory (0x0000_0000 in bare/M-mode) and external MMU/Cache/Bus
     wire sv32_active = satp_internal[31] && (priv_mode_internal != PRIV_M);
     wire is_ext_mem  = (alu_result_mem[31:28] != 4'h0) || sv32_active;
-    wire [31:0] effective_mem_rdata = is_ext_mem ? ext_mem_rdata : mem_read_data_mem;
+    wire [31:0] effective_mem_rdata;
+
+    generate
+        if (USE_INTERNAL_MEM) begin : gen_int_dmem
+            data_mem #(
+                .DEPTH(MEM_DEPTH)
+            ) u_data_mem (
+                .clk        (clk),
+                .mem_read   (mem_read_mem),
+                .mem_write  (mem_write_mem),
+                .funct3     (funct3_mem),
+                .addr       (alu_result_mem),
+                .write_data (write_data_mem),
+                .read_data  (mem_read_data_mem)
+            );
+            assign effective_mem_rdata = is_ext_mem ? ext_mem_rdata : mem_read_data_mem;
+        end else begin : gen_ext_dmem
+            logic _unused_dmem;
+            assign mem_read_data_mem   = 32'b0;
+            assign _unused_dmem        = &{1'b0, mem_read_data_mem, is_ext_mem};
+            assign effective_mem_rdata = ext_mem_rdata;
+        end
+    endgenerate
 
     mem_wb_reg u_mem_wb_reg (
         .clk              (clk),

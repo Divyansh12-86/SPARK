@@ -32,3 +32,15 @@ __pycache__/
 *.sym
 *.asm
 *.d
+
+# Vivado FPGA implementation & simulation artifacts
+*.bit
+*.dcp
+*.jou
+*.log
+*.rpt
+.Xil/
+xsim.dir/
+*.wdb
+*.pb
+usage_statistics_webtalk.*

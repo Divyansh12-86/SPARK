@@ -21,6 +21,7 @@ module spark_soc_top #(
     parameter              INIT_FILE      = "sw/bootrom/bootrom.hex",
     parameter int          RAM_DEPTH      = 65536,
     parameter              RAM_INIT_FILE  = "sw/xv6/kernel.hex",
+    parameter int          RAMDISK_DEPTH  = 65536,
     parameter              DISK_INIT_FILE = "sw/xv6/fs.hex"
 ) (
     input  logic        clk,
@@ -50,7 +51,9 @@ module spark_soc_top #(
     output logic [31:0] dbg_wb_data,
     output logic        dbg_reg_write,
     output logic        pim_busy,
-    output logic        pim_irq
+    output logic        pim_irq,
+    output logic        dbg_paging_on,
+    output logic        dbg_smode
 );
 
     import riscv_pkg::*;
@@ -86,6 +89,7 @@ module spark_soc_top #(
     logic [31:0] rdata_vga;
     logic [31:0] rdata_disk;
     logic [31:0] ram_instr_rdata;
+    logic [31:0] bus_master_addr;
 
     // Interrupts
     logic timer_irq;
@@ -133,9 +137,10 @@ module spark_soc_top #(
     // 1. Processor Core (5-Stage Pipelined RV32I)
     // ========================================================================
     cpu_pipe #(
-        .RESET_ADDR(RESET_ADDR),
-        .MEM_DEPTH(MEM_DEPTH),
-        .INIT_FILE(INIT_FILE)
+        .RESET_ADDR      (RESET_ADDR),
+        .MEM_DEPTH       (MEM_DEPTH),
+        .INIT_FILE       (INIT_FILE),
+        .USE_INTERNAL_MEM(1'b0)
     ) u_cpu (
         .clk                  (clk),
         .rst_n                (rst_n),
@@ -367,7 +372,17 @@ module spark_soc_top #(
         else        icache_bus_valid_q <= icache_mem_req && !icache_bus_valid_q;
     end
 
-    assign ext_instr_rdata = icache_rdata;
+    // Boot ROM (0x0000_0000) instantiated once at SoC top for IF and bus reads
+    logic [31:0] bootrom_if_instr;
+    instr_mem #(
+        .DEPTH     (MEM_DEPTH),
+        .INIT_FILE (INIT_FILE)
+    ) u_bootrom (
+        .addr  (cs_rom ? bus_master_addr : dbg_pc),
+        .instr (bootrom_if_instr)
+    );
+
+    assign ext_instr_rdata = dbg_pc[31] ? icache_rdata : bootrom_if_instr;
 
     // L1 Data Cache (refills/MMIO via bus_interconnect; also serves coherent MMU page walks)
     logic        dcache_req_valid;
@@ -415,7 +430,7 @@ module spark_soc_top #(
     // ========================================================================
     // 4. Bus Interconnect (Driven by L1 DCache, including coherent MMU walks)
     // ========================================================================
-    wire [31:0] bus_master_addr  = dcache_mem_addr;
+    assign      bus_master_addr  = dcache_mem_addr;
     wire        bus_master_read  = dcache_mem_req && !dcache_mem_we;
     wire        bus_master_write = dcache_mem_req &&  dcache_mem_we && !dcache_bus_valid_q;
     wire [31:0] bus_master_wdata = dcache_mem_wdata;
@@ -606,7 +621,7 @@ module spark_soc_top #(
     // ========================================================================
     ramdisk #(
         .SECTOR_SIZE(512),
-        .NUM_SECTORS(512),
+        .NUM_SECTORS(RAMDISK_DEPTH / 128),
         .INIT_FILE  (DISK_INIT_FILE)
     ) u_ramdisk (
         .clk       (clk),
@@ -619,6 +634,8 @@ module spark_soc_top #(
         .read_data (rdata_disk)
     );
 
-    assign rdata_rom = 32'b0;
+    assign rdata_rom     = bootrom_if_instr;
+    assign dbg_paging_on = cpu_satp[31];
+    assign dbg_smode     = (cpu_priv_mode == PRIV_S);
 
 endmodule
